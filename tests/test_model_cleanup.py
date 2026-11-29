@@ -146,5 +146,62 @@ class CleanupTests(unittest.TestCase):
         delete_model_data(self.queue, {**self.data, 'scope': 'results'})
 
 
+
+class LinkedStorageCleanupTests(CleanupTests):
+    """Run every cleanup scope against storage outside the project as well."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        parent = Path(self.temp.name)
+        self.root = parent / 'project'
+        self.root.mkdir()
+        for name in ('outputs', 'datasets'):
+            target = parent / ('external_' + name)
+            target.mkdir()
+            self.link(self.root / name, target)
+        self.queue = JobQueue(self.root, lambda job: [], start_worker=False)
+        self.data = dict(class_name='Dewa', model_id='model_01', confirmation='Dewa/model_01')
+
+    def link(self, path, target):
+        import os
+        import subprocess
+        if os.name == 'nt':
+            # Junctions need no Windows symlink privilege. TemporaryDirectory
+            # cleanup unlinks them without traversing their targets.
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(path), str(target)],
+                           check=True, capture_output=True)
+        else:
+            path.symlink_to(target, target_is_directory=True)
+
+    def test_nested_links_rejected_without_partial_cleanup(self):
+        for outside in (False, True):
+            with self.subTest(outside=outside):
+                target = ((self.root / 'outputs').resolve() if not outside else self.root.parent) / 'protected'
+                target.mkdir(exist_ok=True)
+                sentinel = target / 'keep.txt'
+                sentinel.write_text('keep')
+                result = self.write('outputs/radegs/Dewa/model_01/result.ply')
+                link = result.parent / 'nested_link'
+                self.link(link, target)
+                self.queue.jobs = []
+                ids, _ = self.queue.enqueue([dict(action='radegs', class_name='Dewa', model_id='model_01')])
+                with self.assertRaises(ValueError):
+                    delete_model_data(self.queue, {**self.data, 'scope': 'radegs'})
+                self.assertTrue(result.exists())
+                self.assertEqual(sentinel.read_text(), 'keep')
+                self.assertIn(ids[0], [j['id'] for j in self.queue.jobs])
+                # Remove only the test link, leaving its target intact.
+                import os
+                link.rmdir() if os.name == 'nt' else link.unlink()
+
+    def test_storage_links_and_targets_survive_cleanup(self):
+        self.write('outputs/radegs/Dewa/model_01/result.ply')
+        delete_model_data(self.queue, {**self.data, 'scope': 'radegs'})
+        for name in ('outputs', 'datasets'):
+            path = self.root / name
+            self.assertTrue(path.is_dir())
+            self.assertNotEqual(path.resolve(), path.absolute())
+
 if __name__ == '__main__':
     unittest.main()

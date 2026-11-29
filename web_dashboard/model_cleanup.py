@@ -24,16 +24,25 @@ def delete_model_data(queue, data):
     report_labels = {name for label in selected_labels for name in (label, label + '_scaffold_anchor')}
     root = queue.root.resolve()
 
+    # These top-level storage folders may intentionally point to another disk.
+    # Only their roots are trusted; links further down remain forbidden.
+    storage_roots = {root / name: (root / name).resolve()
+                     for name in ('outputs', 'datasets')}
+
     def checked(path):
-        path = Path(path)
-        if not path.resolve().is_relative_to(root) or path.resolve() == root:
-            raise ValueError('Lokasi data berada di luar workspace; penghapusan dibatalkan.')
-        # Reject links/junctions, including inside trees, rather than following them.
+        path = Path(path).absolute()
+        boundary = next((base for base in storage_roots if path.is_relative_to(base)), root)
+        destination = storage_roots.get(boundary, root)
+        resolved = path.resolve()
+        if (not path.is_relative_to(boundary) or path == boundary
+                or not resolved.is_relative_to(destination) or resolved == destination):
+            raise ValueError('Lokasi data berada di luar folder penyimpanan; penghapusan dibatalkan.')
+        # Stop at the configured storage root, allowing that link itself only.
         for item in (path, *path.parents):
-            if item == root:
+            if item == boundary:
                 break
             if item.is_symlink() or (hasattr(item, 'is_junction') and item.is_junction()):
-                raise ValueError('Folder data berupa link/junction; penghapusan dibatalkan.')
+                raise ValueError('Folder data berisi link/junction di dalam penyimpanan; penghapusan dibatalkan.')
         return path
 
     with queue.condition:

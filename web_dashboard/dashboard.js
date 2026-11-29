@@ -498,7 +498,7 @@ function geometryStatusChip(info, experiment = 'baseline') {
     : !info.has_gt_lidar ? 'Perlu LiDAR' : !info.geometry_settings && !info.geometry_scale_factor ? 'Atur LiDAR' : 'Menunggu';
   const detail = entries.map(([method, state]) => `${method}: ${state.current ? 'selesai, sesuai data dan pengaturan saat ini'
     : state.available ? 'hasil tersimpan; kesesuaian dengan data/pengaturan saat ini belum terverifikasi' : 'belum ada hasil'}`).join('; ');
-  return `<span class="chip ${current === entries.length && current > 0 ? 'chip-done' : 'chip-pending'}" title="${esc(detail)}">${esc(label)}</span>`;
+  return `<span class="chip ${available === entries.length && available > 0 ? 'chip-done' : 'chip-pending'}" title="${esc(detail)}">${esc(label)}</span>`;
 }
 
 function renderGrid(data) {

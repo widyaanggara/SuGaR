@@ -3,6 +3,23 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
+test('geometry card distinguishes stored results, current results and ablation', () => {
+  const app = page();
+  app.context.geometryInfo = {geometry_results_by_experiment: {
+    baseline: Object.fromEntries(['3DGS', 'SuGaR', '2DGS', 'RaDe-GS'].map(method => [method, {available: true, current: false}])),
+    scaffold_anchor: Object.fromEntries(['3DGS', 'SuGaR', '2DGS', 'RaDe-GS'].map(method => [method, {available: false, current: false}]))
+  }, has_gt_lidar: true, geometry_settings: {lidar_unit: 'm'}};
+  let html = vm.runInContext('geometryStatusChip(geometryInfo)', app.context);
+  assert.match(html, /4\/4 hasil tersedia/);
+  assert.match(html, /belum terverifikasi/);
+  assert.doesNotMatch(html, /Menunggu/);
+  assert.match(vm.runInContext("geometryStatusChip(geometryInfo, 'scaffold_anchor')", app.context), /Menunggu/);
+  for (const state of Object.values(app.context.geometryInfo.geometry_results_by_experiment.baseline)) state.current = true;
+  html = vm.runInContext('geometryStatusChip(geometryInfo)', app.context);
+  assert.match(html, /4\/4 metode selesai/);
+  assert.match(html, /chip-done/);
+});
+
 test('single method training can queue Scaffold ablation without baseline checkpoints', async () => {
   const app = page();
   await app.events.DOMContentLoaded();

@@ -24,6 +24,7 @@ from pipeline_tools.object_region import read_region, save_region, object_argume
 from pipeline_tools.object_mesh import object_status
 from pipeline_tools.external_methods import METHODS as EXTERNAL_METHODS, trained, visual_metrics, output_base
 from web_dashboard.metrics_export import build_excel
+from web_dashboard.geometry_status import stored_geometry_results, geometry_status
 from pipeline_tools.scaffold_settings import scaffold_settings, scaffold_arguments
 from pipeline_tools.run_settings import (resolution_settings, colmap_settings, colmap_arguments,
     sugar_settings, sugar_arguments, research_presets)
@@ -40,6 +41,7 @@ def get_project_status(root=PROJECT_ROOT):
     scales = read_geometry_scales(root)
     geometry_settings = read_geometry_settings(root)
     result = {}
+    stored_geometry = stored_geometry_results(root)
     for cls, mdl in scene_pairs():
         scene = root / "datasets" / cls / mdl
         dgs = root / "outputs" / "3dgs" / cls / mdl
@@ -84,6 +86,9 @@ def get_project_status(root=PROJECT_ROOT):
             "geometry_resume_by_experiment": {experiment: {str(icp).lower(): {
                 method: geometry_result_current(root, cls, mdl, method, scale, options, experiment, apply_icp=icp)
                 for method in ('3DGS', 'SuGaR', '2DGS', 'RaDe-GS')} for icp in (True, False)}
+                for experiment in ('baseline', 'scaffold_anchor')},
+            "geometry_results_by_experiment": {experiment: geometry_status(
+                root, cls, mdl, scale, options, experiment, stored_geometry)
                 for experiment in ('baseline', 'scaffold_anchor')},
             "geometry_methods": geometry_methods, "geometry_evaluated": all(geometry_methods.values()),
             "colmap_done": has_colmap_model(scene), "3dgs_7k": has_checkpoint(dgs, 7000),

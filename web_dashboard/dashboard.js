@@ -272,7 +272,7 @@ function renderPresetChips() {
   if (!box) return;
   const iterations = {short: '2.000', medium: '7.000', long: '15.000'}[$('refinementTime').value] || $('refinementTime').value;
   const chips = [
-    ['Mesh', Number($('meshTriangles').value).toLocaleString('id-ID')],
+    ['Target mesh', Number($('meshTriangles').value).toLocaleString('id-ID') + ' segitiga/komponen'],
     ['Gaussian/segitiga', $('gaussiansPerTriangle').value],
     ['Refinement', iterations + ' iterasi'],
     ['Regularisasi', $('regularization').value]];
@@ -487,6 +487,20 @@ function chip(done, yes = 'Selesai', no = 'Menunggu') {
   return `<span class="chip ${done ? 'chip-done' : 'chip-pending'}">${done ? yes : no}</span>`;
 }
 
+function geometryStatusChip(info, experiment = 'baseline') {
+  const states = info.geometry_results_by_experiment?.[experiment];
+  if (!states) return chip(experiment === 'baseline' && info.geometry_evaluated, 'Hasil tersedia', 'Menunggu');
+  const entries = Object.entries(states);
+  const available = entries.filter(([, state]) => state.available || state.current).length;
+  const current = entries.filter(([, state]) => state.current).length;
+  const label = current === entries.length && current > 0 ? `${current}/${entries.length} metode selesai`
+    : available ? `${available}/${entries.length} hasil tersedia`
+    : !info.has_gt_lidar ? 'Perlu LiDAR' : !info.geometry_settings && !info.geometry_scale_factor ? 'Atur LiDAR' : 'Menunggu';
+  const detail = entries.map(([method, state]) => `${method}: ${state.current ? 'selesai, sesuai data dan pengaturan saat ini'
+    : state.available ? 'hasil tersimpan; kesesuaian dengan data/pengaturan saat ini belum terverifikasi' : 'belum ada hasil'}`).join('; ');
+  return `<span class="chip ${current === entries.length && current > 0 ? 'chip-done' : 'chip-pending'}" title="${esc(detail)}">${esc(label)}</span>`;
+}
+
 function renderGrid(data) {
   const signature = JSON.stringify([activeFilter, data]);
   if (signature === lastGridSignature) return;
@@ -510,13 +524,14 @@ function renderGrid(data) {
           <div class="pipeline-row"><span><span class="stage-index">05</span>2DGS</span>${chip(info.external_methods?.['2dgs']?.evaluated, 'Evaluasi tersedia', info.external_methods?.['2dgs']?.trained ? 'Training selesai' : 'Menunggu')}</div>
           <div class="pipeline-row"><span><span class="stage-index">06</span>RaDe-GS</span>${chip(info.external_methods?.radegs?.evaluated, 'Evaluasi tersedia', info.external_methods?.radegs?.trained ? 'Training selesai' : 'Menunggu')}</div>
           <div class="pipeline-row"><span><span class="stage-index">07</span>Evaluasi visual</span>${chip(info.evaluated)}</div>
-          <div class="pipeline-row"><span><span class="stage-index">08</span>Evaluasi geometri</span>${chip(info.geometry_evaluated, '2 metode selesai', !info.has_gt_lidar ? 'Perlu LiDAR' : !info.geometry_settings ? 'Atur LiDAR' : 'Menunggu')}</div>
+          <div class="pipeline-row"><span><span class="stage-index">08</span>Evaluasi geometri</span>${geometryStatusChip(info)}</div>
         </div>
         <details class="pipeline-extra"><summary>Studi ablasi Scaffold</summary><div class="pipeline-rows">
           <div class="pipeline-row"><span>Ablasi 3DGS</span>${chip(info.ablations?.['3dgs']?.evaluated, 'Evaluasi tersedia', info.ablations?.['3dgs']?.trained ? 'Training selesai' : 'Menunggu')}</div>
           <div class="pipeline-row"><span>Ablasi SuGaR</span>${chip(info.ablations?.sugar?.evaluated, 'Evaluasi tersedia', info.ablations?.sugar?.trained ? 'Training selesai' : 'Menunggu')}</div>
           <div class="pipeline-row"><span>Ablasi 2DGS</span>${chip(info.external_ablations?.['2dgs']?.evaluated, 'Evaluasi tersedia', info.external_ablations?.['2dgs']?.trained ? 'Training selesai' : 'Menunggu')}</div>
           <div class="pipeline-row"><span>Ablasi RaDe-GS</span>${chip(info.external_ablations?.radegs?.evaluated, 'Evaluasi tersedia', info.external_ablations?.radegs?.trained ? 'Training selesai' : 'Menunggu')}</div>
+          <div class="pipeline-row"><span>Geometri ablasi</span>${geometryStatusChip(info, 'scaffold_anchor')}</div>
         </div></details>
         <details class="dataset-path"><summary>Lihat folder input &amp; output</summary><code>${esc(info.input_path)}</code><code>${esc(info.output_path)}</code><code>${esc(`datasets/${cls}/${mdl}/ground_truth/lidar.ply`)}</code></details>
         <div class="step-buttons">

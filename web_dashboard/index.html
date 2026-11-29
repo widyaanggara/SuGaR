@@ -597,15 +597,15 @@
       <p id="queueActionHelp" class="queue-action-help"></p>
       </section>
       <section id="queuePipelineOptions" class="queue-block queue-method-options queue-pipeline-options"><div class="queue-block-heading"><h3><span class="queue-step">3</span>Opsi pipeline</h3></div>
-        <label for="queuePipelineStart">Mulai dari<select id="queuePipelineStart" onchange="updateQueuePlan()"><option value="auto">Otomatis · lanjutkan hasil terakhir</option><option value="existing_colmap">Hanya yang COLMAP-nya lengkap</option></select></label>
+        <label id="queuePipelineStartField" for="queuePipelineStart">Mulai dari<select id="queuePipelineStart" onchange="updateQueuePlan()"><option value="auto">Otomatis · lanjutkan hasil terakhir</option><option value="existing_colmap">Hanya yang COLMAP-nya lengkap</option></select></label>
         <label for="queueExperiment">Eksperimen<select id="queueExperiment" onchange="updateQueuePlan()"><option value="baseline">Baseline</option><option value="scaffold_anchor">Ablasi Scaffold</option></select></label>
-        <label for="queueMethods" class="queue-field-wide">Metode<select id="queueMethods" onchange="updateQueuePlan()"><option value="all">Semua · 3DGS + SuGaR + 2DGS + RaDe-GS</option><option value="without_sugar">Tanpa SuGaR · SuGaR menyusul</option></select></label>
+        <label id="queueMethodsField" for="queueMethods" class="queue-field-wide">Metode<select id="queueMethods" onchange="updateQueuePlan()"><option value="all">Semua · 3DGS + SuGaR + 2DGS + RaDe-GS</option><option value="without_sugar">Tanpa SuGaR · SuGaR menyusul</option></select></label>
         <div id="queueScaffoldOptions" class="queue-subgrid" hidden>
           <label>Folder repo Scaffold-GS<input id="queueScaffoldRepo" placeholder="/home/user/Scaffold-GS"></label>
           <label>Python Scaffold-GS<input id="queueScaffoldPython" placeholder="Kosong = Python pipeline"></label>
           <p>Parameter pelatihan mengikuti tab Scaffold-GS pada pengaturan eksperimen.</p>
         </div>
-        <details class="queue-advanced"><summary>Opsi lanjutan</summary><div class="queue-subgrid">
+        <details id="queueFullAdvanced" class="queue-advanced"><summary>Opsi lanjutan</summary><div class="queue-subgrid">
           <label>Python 2DGS<input id="queuePython2dgs" placeholder="/home/user/miniconda3/envs/2dgs/bin/python"></label>
           <label>Python RaDe-GS<input id="queuePythonRadegs" placeholder="/home/user/miniconda3/envs/radegs/bin/python"></label>
           <label>Downscale lama (legacy)<select id="queueFullResolution"><option value="-1">Otomatis (maks. 1600 px)</option><option value="1">1 (asli)</option><option value="2">2</option><option value="4">4</option><option value="8">8</option></select></label>

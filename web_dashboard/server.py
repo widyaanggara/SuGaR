@@ -160,6 +160,9 @@ def build_command(job, root=PROJECT_ROOT):
             'evaluation_methods', 'experiment', 'geometry_options', 'scale_factor', 'apply_icp') if key in job}
         return [sys.executable, '-u', str(root / 'pipeline_tools/evaluate_geometry_model.py'),
                 '--job_json', json.dumps(payload)]
+    if job.get('experiment') == 'scaffold_anchor' and action in ('3dgs', 'sugar', '2dgs', 'radegs'):
+        return [sys.executable, '-u', str(root / 'pipeline_tools/train_scaffold_method.py'),
+                '--job_json', json.dumps(job)]
     gpu = ["--gpu", str(job.get("gpu", 0))]
     settings = resolution_settings(job)
     image_args = ['--image_downscale', str(settings['image_downscale']),
@@ -273,8 +276,8 @@ def prepare_jobs(data, root=PROJECT_ROOT):
         raise ValueError('Eksperimen harus baseline atau scaffold_anchor.')
     scaffold = {}
     if experiment == 'scaffold_anchor' and action != 'evaluate':
-        if action != 'full_pipeline':
-            raise ValueError('Eksperimen Scaffold dijalankan melalui Pipeline lengkap.')
+        if action not in ('full_pipeline', '3dgs', 'sugar', '2dgs', 'radegs'):
+            raise ValueError('Eksperimen Scaffold hanya tersedia untuk training dan evaluasi geometri.')
         repo = data.get('scaffold_repo')
         if not isinstance(repo, str) or not repo.strip() or not (Path(repo) / 'train.py').is_file():
             raise ValueError('Isi lokasi repository Scaffold-GS pada komputer training (harus memuat train.py).')
@@ -393,10 +396,10 @@ def prepare_jobs(data, root=PROJECT_ROOT):
     # Bulk 3DGS/SuGaR skips unprepared models; a single model keeps its direct job.
     bulk = not (cls and mdl)
     for cls, mdl in pairs:
-        if bulk and action in ('3dgs', 'sugar') and not has_colmap_model(Path(root) / 'datasets' / cls / mdl):
+        if (bulk or experiment == 'scaffold_anchor') and action in ('3dgs', 'sugar') and not has_colmap_model(Path(root) / 'datasets' / cls / mdl):
             skipped.append(f'{cls}/{mdl}: jalankan COLMAP terlebih dahulu')
             continue
-        if bulk and action == 'sugar' and not has_checkpoint(Path(root) / 'outputs/3dgs' / cls / mdl, 7000):
+        if bulk and action == 'sugar' and experiment == 'baseline' and not has_checkpoint(Path(root) / 'outputs/3dgs' / cls / mdl, 7000):
             skipped.append(f'{cls}/{mdl}: checkpoint 3DGS 7k diperlukan')
             continue
         if action in EXTERNAL_METHODS and not has_colmap_model(Path(root) / 'datasets' / cls / mdl):

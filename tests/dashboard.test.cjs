@@ -3,6 +3,28 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
+test('single method training can queue Scaffold ablation without baseline checkpoints', async () => {
+  const app = page();
+  await app.events.DOMContentLoaded();
+  app.setModel('Dewa', 'model_01', {colmap_done: true, images_count: 4});
+  await vm.runInContext('refreshStatus(false)', app.context);
+  for (const action of ['3dgs', 'sugar', '2dgs', 'radegs']) {
+    vm.runInContext(`openQueueDialog('Dewa', 'model_01', '${action}')`, app.context);
+    app.nodes.get('queueExperiment').value = 'scaffold_anchor';
+    app.nodes.get('queueScaffoldRepo').value = '/repo/Scaffold-GS';
+    vm.runInContext('updateQueuePlan()', app.context);
+    assert.equal(app.nodes.get('queuePipelineOptions').hidden, false);
+    assert.equal(app.nodes.get('queueFullAdvanced').hidden, true);
+    assert.equal(app.nodes.get('queueScaffoldOptions').hidden, false);
+    assert.equal(app.nodes.get('queueDialogSubmit').disabled, false);
+    await vm.runInContext('submitQueueDialog()', app.context);
+    const payload = app.calls.filter(([url]) => url === '/api/run').at(-1)[1];
+    assert.equal(payload.action, action);
+    assert.equal(payload.experiment, 'scaffold_anchor');
+    assert.equal(payload.scaffold_repo, '/repo/Scaffold-GS');
+  }
+});
+
 function page(localPreview = false) {
   const html = fs.readFileSync('web_dashboard/index.html', 'utf8');
   const nodes = new Map();

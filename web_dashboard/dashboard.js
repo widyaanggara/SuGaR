@@ -657,7 +657,8 @@ function chooseQueueAction(action) {
   $('queueVisualMethod').hidden = action === 'evaluate';
   $('queueGeometryMethods').hidden = action !== 'evaluate';
   $('queueGeometryOptions').hidden = action !== 'evaluate';
-  $('queuePipelineOptions').hidden = action !== 'full_pipeline';
+  $('queuePipelineOptions').hidden = !['full_pipeline', '3dgs', 'sugar', '2dgs', 'radegs'].includes(action);
+  for (const id of ['queuePipelineStartField', 'queueMethodsField', 'queueFullAdvanced']) $(id).hidden = action !== 'full_pipeline';
   $('queueActionHelp').textContent = {
     full_pipeline: 'Satu patung diselesaikan dulu sebelum lanjut ke patung berikutnya. Evaluasi geometri dijalankan terpisah.',
     colmap: 'Fitur, pencocokan, pose kamera, dan undistorsi.',
@@ -694,7 +695,7 @@ function queuePlan() {
       if (action === 'full_pipeline' && $('queuePipelineStart').value === 'existing_colmap' && !info.colmap_done) reason = 'images/ hasil undistorsi dan sparse/0 COLMAP belum lengkap';
       if (action === 'colmap' && !info.images_count) reason = 'foto input belum tersedia';
       if (['3dgs', '2dgs', 'radegs'].includes(action) && !info.colmap_done) reason = 'hasil COLMAP belum lengkap';
-      if (action === 'sugar' && (!info.colmap_done || !info['3dgs_7k'])) reason = 'COLMAP dan checkpoint 3DGS 7k diperlukan';
+      if (action === 'sugar' && (!info.colmap_done || ($('queueExperiment').value !== 'scaffold_anchor' && !info['3dgs_7k']))) reason = 'COLMAP dan checkpoint 3DGS 7k diperlukan';
       if (action === 'extract_frames' && (!info.has_video || info.input_count > 0)) reason = 'perlu video dan folder input kosong';
       if (action === 'evaluate_visual' && !(method === '2DGS' ? info.external_methods?.['2dgs']?.trained : method === 'RaDe-GS' ? info.external_methods?.radegs?.trained : method === '3DGS' ? info['3dgs_30k'] : info['3dgs_7k'] && info.sugar_obj)) reason = `checkpoint ${method} belum lengkap`;
       if (action === 'evaluate') {
@@ -765,7 +766,10 @@ function updateQueuePlan() {
   if ($('queueMethods').value === 'without_sugar') $('queuePipelineHelp').textContent +=
     ' SuGaR bisa dijalankan belakangan tanpa melatih ulang 3DGS.';
   $('queueApplyIcp').disabled = busy;
-  if (scaffoldSelected) $('queuePipelineHelp').textContent = 'COLMAP → Scaffold-GS → anchor bersama → keempat metode. Output ablasi disimpan terpisah.';
+  if (selectedQueueAction !== 'full_pipeline') $('queuePipelineHelp').textContent = 'Training metode yang dipilih dari hasil COLMAP.';
+  if (scaffoldSelected) $('queuePipelineHelp').textContent = selectedQueueAction === 'full_pipeline'
+    ? 'COLMAP → Scaffold-GS → anchor bersama → metode pilihan. Output ablasi disimpan terpisah.'
+    : 'Hasil COLMAP → siapkan/pakai ulang anchor Scaffold → metode yang dipilih. SuGaR menyiapkan 3DGS ablasi terlebih dahulu. Output terpisah dari baseline.';
   $('queueAlignment').disabled = busy;
   $('queueAllowWeak').disabled = busy;
   $('queueWeakOption').hidden = manual;
@@ -819,7 +823,7 @@ async function submitQueueDialog() {
   const action = selectedQueueAction;
   const payload = {...readExperimentSettings(), ...queueSelection, action,
     pipeline_start: action === 'full_pipeline' ? $('queuePipelineStart').value : 'auto',
-    experiment: action === 'evaluate' ? $('queueGeometryExperiment').value : action === 'full_pipeline' ? $('queueExperiment').value : 'baseline',
+    experiment: action === 'evaluate' ? $('queueGeometryExperiment').value : ['full_pipeline', '3dgs', 'sugar', '2dgs', 'radegs'].includes(action) ? $('queueExperiment').value : 'baseline',
     skip_sugar: action === 'full_pipeline' && $('queueMethods').value === 'without_sugar',
     include_external: true,
     python_2dgs: ($('queuePython2dgs').value || '').trim(),

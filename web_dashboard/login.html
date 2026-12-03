@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Masuk — Togog Lab</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#fff;color:#1c1917;font:14px/1.6 Inter,system-ui,sans-serif}
+    form{width:min(400px,100%);padding:32px;background:#fff;border:1px solid #e7e5e4;border-radius:14px;box-shadow:0 4px 24px #1c191714}
+    h1{margin:0;font-size:24px;letter-spacing:-.6px}
+    p{margin:4px 0 24px;color:#5f5853}
+    label{display:grid;gap:6px;margin-bottom:16px;font-weight:550}
+    input{width:100%;min-height:44px;padding:8px 12px;border:1px solid #d6d3d1;border-radius:8px;font:inherit}
+    input:focus{outline:0;border-color:#a62c21;box-shadow:0 0 0 3px #a62c2126}
+    button{width:100%;min-height:44px;border:0;border-radius:8px;background:#a62c21;color:#fff;font:inherit;font-weight:600;cursor:pointer}
+    button:hover{background:#8a2219}button:disabled{opacity:.5}
+    #error{min-height:1.6em;margin:0 0 8px;color:#a62c21;font-size:13px}
+  </style>
+</head>
+<body>
+  <form id="form" method="post">
+    <h1>Togog Lab</h1>
+    <p>Masuk untuk membuka dashboard.</p>
+    <label>Username<input id="username" autocomplete="username" autocapitalize="none" required autofocus></label>
+    <label>Password<input id="password" type="password" autocomplete="current-password" required></label>
+    <p id="error" role="alert"></p>
+    <button id="submit">Masuk</button>
+  </form>
+  <script>
+    const get = id => document.getElementById(id);
+    get('form').onsubmit = async event => {
+      event.preventDefault();
+      get('submit').disabled = true;
+      get('error').textContent = '';
+      try {
+        const response = await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({username: get('username').value.trim(), password: get('password').value})});
+        if (response.ok) { location.replace('/'); return; }
+        get('error').textContent = (await response.json()).error;
+      } catch (_) { get('error').textContent = 'Server tidak dapat dihubungi.'; }
+      get('submit').disabled = false;
+    };
+  </script>
+</body>
+</html>

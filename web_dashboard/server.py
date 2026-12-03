@@ -17,6 +17,7 @@ from pipeline_tools.dataset_registry import (CATALOG, VIDEO_EXTENSIONS, has_chec
     has_colmap_model, has_data, has_sugar_result, has_evaluation, media_files, scene_pairs)
 from pipeline_tools.init_dataset_folders import initialize_workspace
 from pipeline_tools.gpu_lock import gpu_lock
+from web_dashboard.auth import Auth, session_cookie
 from web_dashboard.job_queue import JobQueue
 from web_dashboard.training_logs import archived_logs
 from web_dashboard.model_cleanup import delete_model_data
@@ -499,10 +500,37 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def queue(self):
         return self.server.job_queue
 
+    def authenticated(self):
+        # A server without an explicit auth attribute refuses changes (fail closed).
+        # Tests opt out with server.auth = None.
+        auth = getattr(self.server, 'auth', False)
+        return auth is None or bool(auth and auth.valid(self.headers.get('Cookie')))
+
+    def handle_auth(self, path, data):
+        auth = getattr(self.server, 'auth', None)
+        if auth is None:
+            self.send_json({'error': 'Login tidak aktif pada server ini.'}, 404)
+            return
+        secure = self.headers.get('X-Forwarded-Proto', '').lower() == 'https'
+        if path == '/api/logout':
+            auth.logout(self.headers.get('Cookie'))
+            self.send_json({'authenticated': False}, headers={'Set-Cookie': session_cookie('', secure)})
+            return
+        token = auth.login(data.get('username'), data.get('password'))
+        if token is None:
+            self.send_json({'error': 'Username atau password salah.'}, 401)
+        else:
+            self.send_json({'authenticated': True}, headers={'Set-Cookie': session_cookie(token, secure)})
+
     def do_GET(self):
         path = unquote(urlparse(self.path).path)
         try:
-            if path in ("/", "/index.html"):
+            if not self.authenticated():
+                if path in ("/", "/index.html"):
+                    self.send_file(self.root / "web_dashboard/login.html", "text/html; charset=utf-8")
+                else:
+                    self.send_json({'error': 'Login diperlukan.'}, 401)
+            elif path in ("/", "/index.html"):
                 self.send_file(self.root / "web_dashboard/index.html", "text/html; charset=utf-8")
             elif path == "/dashboard.js":
                 self.send_file(self.root / "web_dashboard/dashboard.js", "text/javascript; charset=utf-8")
@@ -571,7 +599,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
             if not isinstance(data, dict):
                 raise ValueError("Body harus berupa objek JSON.")
-            if path == '/api/model/delete':
+            if path in ('/api/login', '/api/logout'):
+                self.handle_auth(path, data)
+            elif not self.authenticated():
+                self.send_json({'error': 'Login diperlukan untuk melakukan aksi ini.'}, 401)
+            elif path == '/api/model/delete':
                 self.send_json(delete_model_data(self.queue, data))
             elif path == '/api/object-region':
                 cls, mdl = data.get('class_name'), data.get('model_id')
@@ -683,11 +715,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(chunk)
 
-    def send_json(self, data, status=200):
+    def send_json(self, data, status=200, headers=None):
         payload = json.dumps(data).encode("utf-8")
         try:
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
@@ -707,6 +741,7 @@ def run_server(port=8080, host="127.0.0.1"):
         httpd = HTTPServer((host, port), DashboardHandler)
         queue = JobQueue(PROJECT_ROOT, build_command)
         httpd.job_queue = queue
+        httpd.auth = Auth()
         print(f"Dashboard 18 model: http://{host}:{port} | satu worker | Ctrl+C untuk berhenti", flush=True)
         try:
             httpd.serve_forever()

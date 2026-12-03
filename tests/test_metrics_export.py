@@ -32,7 +32,7 @@ class ExcelExportTests(unittest.TestCase):
     def test_http_excel_download_contains_both_experiments(self):
         handler = object.__new__(DashboardHandler)
         handler.path = '/api/metrics.xlsx?experiment=baseline&method=3DGS'
-        handler.server = SimpleNamespace(project_root=Path('.'))
+        handler.server = SimpleNamespace(project_root=Path('.'), auth=None)
         handler.wfile = io.BytesIO()
         handler.send_response = Mock()
         handler.send_header = Mock()

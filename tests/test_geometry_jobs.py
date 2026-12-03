@@ -201,6 +201,7 @@ class GeometryJobTests(unittest.TestCase):
             queue.set_paused(True)
             server = HTTPServer(('127.0.0.1', 0), DashboardHandler)
             server.project_root, server.job_queue = root, queue
+            server.auth = None
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             base = 'http://127.0.0.1:' + str(server.server_port)

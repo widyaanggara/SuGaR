@@ -12,7 +12,7 @@ class DisconnectTest(unittest.TestCase):
     def handler(self):
         handler = object.__new__(DashboardHandler)
         handler.close_connection = False
-        handler.server = SimpleNamespace()
+        handler.server = SimpleNamespace(auth=None)
         handler.send_response = Mock()
         handler.send_header = Mock()
         handler.end_headers = Mock()

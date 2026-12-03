@@ -522,6 +522,7 @@ class HttpTests(unittest.TestCase):
             queue.set_paused(True)
             server = HTTPServer(('127.0.0.1', 0), DashboardHandler)
             server.job_queue, server.project_root = queue, root
+            server.auth = None
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             base = 'http://127.0.0.1:' + str(server.server_port)

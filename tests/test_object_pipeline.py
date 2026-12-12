@@ -82,6 +82,10 @@ class ObjectPipelineTests(unittest.TestCase):
         write(output / 'pipeline_result.json', json.dumps(manifest))
         self.assertTrue(has_sugar_result(output))
         self.assertEqual(geometry_model_path(self.root, 'Dewa', 'model_01', 'SuGaR'), output / manifest['surface_mesh'])
+        statue = output / 'object_mesh/object.ply'
+        write(statue)
+        self.assertEqual(geometry_model_path(self.root, 'Dewa', 'model_01', 'SuGaR'), statue)
+        statue.unlink()
         (output / manifest['surface_mesh']).unlink()
         self.assertFalse(has_sugar_result(output))
 

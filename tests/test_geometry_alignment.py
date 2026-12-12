@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 from scipy.spatial import cKDTree
 from pipeline_tools.geometry_alignment import (automatic_similarity_alignment,
-    checked_points, fit_similarity, transform_points, AlignmentRejected)
+    checked_points, fit_similarity, transform_points, reference_transform, AlignmentRejected)
 
 
 class SimilarityTests(unittest.TestCase):
@@ -62,6 +62,31 @@ class SimilarityTests(unittest.TestCase):
         self.assertAlmostEqual(report['scale_factor_to_meters'], .037, places=7)
         self.assertGreater(report['registration_target_overlap'], .95)
         self.assertEqual(report['alignment_review'], 'automatic_requires_visual_review')
+
+    def test_reference_orientation_prevents_upside_down_alignment(self):
+        # Symmetric column with a tiny off-axis marker; start near the known pose.
+        rng = np.random.default_rng(4)
+        points = rng.uniform(-1, 1, size=(600, 3)) * [.3, .2, 1]
+        points[:40] = points[:40] * .1 + [.25, 0, .9]
+        matrix = np.eye(4)
+        matrix[:3, :3] = .1 * np.diag([1, -1, -1])
+        matrix[:3, 3] = [2, 3, 4]
+        start = matrix.copy()
+        start[:3, 3] += .002
+        fitted, report = automatic_similarity_alignment(points, transform_points(points, matrix),
+                                                        initial_transform=start)
+        np.testing.assert_allclose(fitted, matrix, atol=1e-6)
+        self.assertEqual(report['alignment_initialization'], 'transformasi_3dgs')
+
+    def test_reference_transform_requires_shared_coordinates(self):
+        points = np.random.default_rng(5).uniform(size=(500, 3)) * [1, 2, 4]
+        matrix = np.diag([.2, .2, .2, 1.])
+        report = {'alignment_transform': matrix.tolist()}
+        found, shared = reference_transform(report, transform_points(points, matrix), points)
+        np.testing.assert_array_equal(found, matrix)
+        self.assertEqual(shared, 1)
+        with self.assertRaisesRegex(ValueError, 'tidak cocok'):
+            reference_transform(report, transform_points(points, matrix), points + 100)
 
     def test_alignment_is_repeatable_and_does_not_modify_original_points(self):
         source = np.random.default_rng(3).uniform(size=(150, 3)) * [1, 2, 4]

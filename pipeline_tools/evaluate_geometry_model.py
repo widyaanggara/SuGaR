@@ -17,6 +17,8 @@ def run(job, root=ROOT):
             any(not isinstance(method, str) or method not in ('3DGS', 'SuGaR', '2DGS', 'RaDe-GS')
                 for method in methods) or len(set(methods)) != len(methods)):
         raise ValueError('Daftar metode geometri tidak valid.')
+    # SuGaR starts from the 3DGS alignment, so 3DGS must be evaluated first.
+    methods = sorted(methods, key=lambda method: method != '3DGS')
     identity = f"{job['class_name']}/{job['model_id']}"
     print(f'\n[TOGOG] Evaluasi Geometri: {identity}', flush=True)
     print(f"[EKSPERIMEN] {job.get('experiment', 'baseline')}", flush=True)

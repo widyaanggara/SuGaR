@@ -140,21 +140,45 @@ def _refine(source, target, matrix, target_tree, iterations):
     return matrix
 
 
+def reference_transform(report, reference_aligned, source_points):
+    """Validated original->metre transform of a reconstruction sharing the source's coordinates.
+
+    An elongated statue can pass the overlap check upside down. 3DGS and SuGaR
+    share one COLMAP frame, so the 3DGS result supplies SuGaR's orientation.
+    """
+    matrix = np.asarray(report['alignment_transform'], dtype=np.float64)
+    if matrix.shape != (4, 4) or not np.isfinite(matrix).all() or np.linalg.det(matrix[:3, :3]) <= 0:
+        raise ValueError('Transformasi acuan 3DGS tidak valid; ulangi evaluasi geometri 3DGS.')
+    reference = transform_points(checked_points(reference_aligned), np.linalg.inv(matrix))
+    tolerance = .03 * np.linalg.norm(np.ptp(np.percentile(reference, [1, 99], axis=0), axis=0))
+    shared = float(np.mean(cKDTree(reference).query(checked_points(source_points))[0] < tolerance))
+    if shared < .5:
+        raise ValueError(f'Koordinat mesh objek SuGaR dan 3DGS tidak cocok (hanya {shared:.1%} titik berdekatan). '
+                         'Periksa crop 3DGS dan object.ply; skor tidak diterbitkan.')
+    return matrix, shared
+
+
 def automatic_similarity_alignment(source_points, target_points, use_features=True, log=None,
-                                   allow_weak=False):
+                                   allow_weak=False, initial_transform=None):
     """Return original-source -> metre-LiDAR transform and alignment diagnostics.
 
     Requires comparable object coverage. A failed overlap check raises instead
     of publishing geometry scores. Passing is a numerical check, not a claim
     that semantic alignment was independently verified. ``allow_weak`` keeps
     the best candidate despite a failed overlap check and marks the report.
+    ``initial_transform`` (original source -> metres) replaces the orientation
+    search; refinement and acceptance checks stay identical.
     """
     log = log or (lambda message: None)
     source_points, target_points = checked_points(source_points), checked_points(target_points)
     source, source_norm = _normalized(source_points)
     target, target_norm = _normalized(target_points)
     target_tree = cKDTree(target)
-    candidates = list(_pca_candidates(source, target))
+    if initial_transform is None:
+        candidates = list(_pca_candidates(source, target))
+    else:
+        candidates = [(target_norm @ np.asarray(initial_transform) @ np.linalg.inv(source_norm), 'transformasi_3dgs')]
+        use_features = False
     log(f'[ALIGN 1/3] Sampel registrasi: rekonstruksi={len(source):,}, LiDAR={len(target):,}; '
         f'{len(candidates)} kandidat orientasi awal.')
     if use_features:

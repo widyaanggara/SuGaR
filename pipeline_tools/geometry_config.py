@@ -175,6 +175,11 @@ def geometry_model_path(root, cls, mdl, method, experiment="baseline"):
         if cropped.exists():
             return cropped
         return output / 'point_cloud/iteration_30000/point_cloud.ply'
+    # Statue-only mesh, comparable with the cropped 3DGS and the statue LiDAR.
+    # Like the 3DGS crop, an empty/broken export must not silently fall back.
+    statue = output / 'object_mesh/object.ply'
+    if statue.exists():
+        return statue
     manifest = json.loads((output / 'pipeline_result.json').read_text(encoding='utf-8'))
     mesh = manifest.get('surface_mesh') or manifest['textured_mesh']
     if not isinstance(mesh, str):

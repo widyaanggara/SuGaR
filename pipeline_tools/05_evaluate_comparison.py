@@ -65,7 +65,8 @@ def compute_chamfer_distance(source_pcd_path: str,
                              apply_icp: bool = True,
                              save_aligned_path: str = None,
                              auto_align: bool = False,
-                             lidar_unit: str = 'm', log=None, allow_weak_alignment: bool = False):
+                             lidar_unit: str = 'm', log=None, allow_weak_alignment: bool = False,
+                             initial_transform=None):
     """
     Menghitung Chamfer Distance dan akurasi/kelengkapan geometri (cm)
     terhadap Ground Truth LiDAR dengan penyelarasan ICP otomatis.
@@ -144,7 +145,7 @@ def compute_chamfer_distance(source_pcd_path: str,
         try:
             transformation, alignment_details = automatic_similarity_alignment(
                 np.asarray(src.points), np.asarray(tgt.points), log=log,
-                allow_weak=allow_weak_alignment)
+                allow_weak=allow_weak_alignment, initial_transform=initial_transform)
         except AlignmentRejected as error:
             log(f'[ALIGN DITOLAK] {error}')
             if save_aligned_path:
@@ -203,6 +204,24 @@ def compute_chamfer_distance(source_pcd_path: str,
         "lidar_unit_to_meters": LIDAR_UNITS[lidar_unit],
         **alignment_details,
     }
+
+
+def sugar_initial_transform(base, cls, mdl, model_path, gt_lidar, log):
+    """Orientation for the SuGaR statue mesh, from the current 3DGS geometry result."""
+    from pipeline_tools.geometry_alignment import reference_transform
+    folder = Path(base) / '3dgs' / cls / mdl / 'geometry'
+    aligned = folder / 'aligned_reconstruction.ply'
+    if not (folder / 'metrics.json').is_file() or not aligned.is_file():
+        raise ValueError('Evaluasi geometri 3DGS untuk patung ini belum ada. Jalankan 3DGS dahulu, lalu SuGaR.')
+    report = json.loads((folder / 'metrics.json').read_text(encoding='utf-8'))
+    if report.get('gt_signature') != file_signature(Path(gt_lidar)):
+        raise ValueError('LiDAR berubah sejak evaluasi 3DGS. Ulangi evaluasi 3DGS dahulu, lalu SuGaR.')
+    matrix, shared = reference_transform(report,
+        np.asarray(o3d.io.read_point_cloud(str(aligned)).points),
+        np.asarray(o3d.io.read_triangle_mesh(str(model_path)).vertices))
+    log(f'[ALIGN AWAL] Orientasi SuGaR dimulai dari transformasi 3DGS; {shared:.1%} titik mesh objek '
+        'berdekatan dengan 3DGS pada koordinat asli.')
+    return matrix
 
 
 def main():
@@ -281,6 +300,13 @@ def main():
             logger.log('Mencari skala, rotasi dan posisi otomatis (Sim(3)); periksa overlay hasilnya.' if args.auto_align
                        else 'Evaluasi terhadap LiDAR tanpa ICP; model harus sudah selaras.' if args.no_icp
                        else 'Menjalankan penyelarasan ICP dengan skala manual...')
+            initial_transform = None
+            if args.method == 'SuGaR' and model_path.name != 'object.ply':
+                logger.log('[PERINGATAN] object_mesh/object.ply tidak tersedia; memakai mesh lengkap yang '
+                           'dapat memuat latar. Skor belum tentu sepadan dengan 3DGS hasil crop.', level='warning')
+            elif args.method == 'SuGaR' and args.auto_align:
+                initial_transform = sugar_initial_transform(output_base(PROJECT_ROOT, args.experiment),
+                    args.statue_class, args.model_id, model_path, args.gt_lidar, logger.log)
             geo_metrics = compute_chamfer_distance(
                 source_pcd_path=args.model_path,
                 target_pcd_path=args.gt_lidar,
@@ -289,7 +315,8 @@ def main():
                 auto_align=args.auto_align,
                 lidar_unit=args.lidar_unit,
                 save_aligned_path=str(aligned_out), log=logger.log,
-                allow_weak_alignment=args.allow_weak_alignment
+                allow_weak_alignment=args.allow_weak_alignment,
+                initial_transform=initial_transform
             )
             chamfer_cm = geo_metrics["chamfer_distance_cm"]
             if geo_metrics.get('alignment_passed') is False:

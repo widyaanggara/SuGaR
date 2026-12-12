@@ -151,11 +151,26 @@ def reference_transform(report, reference_aligned, source_points):
         raise ValueError('Transformasi acuan 3DGS tidak valid; ulangi evaluasi geometri 3DGS.')
     reference = transform_points(checked_points(reference_aligned), np.linalg.inv(matrix))
     tolerance = .03 * np.linalg.norm(np.ptp(np.percentile(reference, [1, 99], axis=0), axis=0))
-    shared = float(np.mean(cKDTree(reference).query(checked_points(source_points))[0] < tolerance))
+    # Reference -> source: the mesh may legitimately contain surroundings that
+    # the 3DGS crop lacks, but it must contain the cropped statue itself.
+    shared = float(np.mean(cKDTree(checked_points(source_points)).query(reference)[0] < tolerance))
     if shared < .5:
-        raise ValueError(f'Koordinat mesh objek SuGaR dan 3DGS tidak cocok (hanya {shared:.1%} titik berdekatan). '
+        raise ValueError(f'Koordinat mesh objek SuGaR dan 3DGS tidak cocok (hanya {shared:.1%} titik 3DGS '
+                         'berada di dekat mesh). '
                          'Periksa crop 3DGS dan object.ply; skor tidak diterbitkan.')
     return matrix, shared
+
+
+def reference_region(reference_aligned):
+    """Upright box (metres) around the 3DGS crop, ignoring its sparse floaters."""
+    low, high = np.percentile(checked_points(reference_aligned), [.5, 99.5], axis=0)
+    margin = .05 * np.max(high - low)
+    return low - margin, high + margin
+
+
+def inside_region(points, matrix, region):
+    points = transform_points(np.asarray(points, dtype=np.float64), np.asarray(matrix))
+    return ((points >= region[0]) & (points <= region[1])).all(axis=1)
 
 
 def automatic_similarity_alignment(source_points, target_points, use_features=True, log=None,

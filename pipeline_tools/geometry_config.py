@@ -10,6 +10,7 @@ from pipeline_tools.dataset_registry import PROJECT_ROOT, file_signature, scene_
 METHODS = ('3DGS', 'SuGaR')
 LIDAR_UNITS = {'m': 1.0, 'cm': .01, 'mm': .001}
 ALIGNMENT_VERSION = 'sim3_pca_fpfh_trimmed_v1'
+SUGAR_REGION_VERSION = 'kotak_crop_3dgs_v1'
 
 
 def geometry_options(entry):
@@ -223,6 +224,10 @@ def geometry_result_current(root, cls, mdl, method, scale, options=None, experim
                      report['scale_factor_to_meters'] == scale)
                 and (not options or options['alignment_mode'] != 'automatic' or
                      report.get('alignment_algorithm') == ALIGNMENT_VERSION)
+                # SuGaR scores made before the shared 3DGS region must be recalculated.
+                and (method != 'SuGaR' or model.name != 'object.ply' or not options
+                     or options['alignment_mode'] != 'automatic'
+                     or report.get('evaluation_region_version') == SUGAR_REGION_VERSION)
                 and (apply_icp is None or report.get('apply_icp') == apply_icp)
                 and all(math.isfinite(float(report[key])) for key in metrics))
     except (OSError, ValueError, KeyError, TypeError):

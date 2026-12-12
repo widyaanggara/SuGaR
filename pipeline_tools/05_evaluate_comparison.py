@@ -14,7 +14,7 @@ from pipeline_tools.logger_utils import ThesisLogger
 from pipeline_tools.external_methods import output_base
 from pipeline_tools.geometry_metrics import metrics_from_distances
 from pipeline_tools.dataset_registry import file_signature
-from pipeline_tools.geometry_config import LIDAR_UNITS
+from pipeline_tools.geometry_config import LIDAR_UNITS, SUGAR_REGION_VERSION
 
 try:
     import open3d as o3d
@@ -66,7 +66,7 @@ def compute_chamfer_distance(source_pcd_path: str,
                              save_aligned_path: str = None,
                              auto_align: bool = False,
                              lidar_unit: str = 'm', log=None, allow_weak_alignment: bool = False,
-                             initial_transform=None):
+                             initial_transform=None, source_region=None):
     """
     Menghitung Chamfer Distance dan akurasi/kelengkapan geometri (cm)
     terhadap Ground Truth LiDAR dengan penyelarasan ICP otomatis.
@@ -88,6 +88,13 @@ def compute_chamfer_distance(source_pcd_path: str,
     o3d.utility.random.seed(0)
     log(f'[INPUT 1/2] Membaca rekonstruksi: {source_pcd_path}')
     mesh = o3d.io.read_triangle_mesh(str(source_pcd_path))
+    if source_region is not None:
+        from pipeline_tools.geometry_alignment import inside_region
+        inside = inside_region(np.asarray(mesh.vertices), initial_transform, source_region)
+        mesh.remove_vertices_by_mask(~inside)
+        if not mesh.has_triangles():
+            raise ValueError('Tidak ada permukaan mesh SuGaR di area crop 3DGS.')
+        log(f'[AREA] Mesh SuGaR dibatasi pada kotak crop 3DGS; {inside.mean():.1%} vertex dipertahankan.')
     log('[INPUT] Representasi: ' + ('mesh; sampling merata pada permukaan.' if mesh.has_triangles()
         else 'point cloud; memakai koordinat titik (untuk 3DGS: pusat Gaussian).'))
     src = (mesh.sample_points_uniformly(number_of_points=max_samples) if mesh.has_triangles()
@@ -208,7 +215,7 @@ def compute_chamfer_distance(source_pcd_path: str,
 
 def sugar_initial_transform(base, cls, mdl, model_path, gt_lidar, log):
     """Orientation for the SuGaR statue mesh, from the current 3DGS geometry result."""
-    from pipeline_tools.geometry_alignment import reference_transform
+    from pipeline_tools.geometry_alignment import reference_transform, reference_region
     folder = Path(base) / '3dgs' / cls / mdl / 'geometry'
     aligned = folder / 'aligned_reconstruction.ply'
     if not (folder / 'metrics.json').is_file() or not aligned.is_file():
@@ -216,12 +223,12 @@ def sugar_initial_transform(base, cls, mdl, model_path, gt_lidar, log):
     report = json.loads((folder / 'metrics.json').read_text(encoding='utf-8'))
     if report.get('gt_signature') != file_signature(Path(gt_lidar)):
         raise ValueError('LiDAR berubah sejak evaluasi 3DGS. Ulangi evaluasi 3DGS dahulu, lalu SuGaR.')
-    matrix, shared = reference_transform(report,
-        np.asarray(o3d.io.read_point_cloud(str(aligned)).points),
+    reference = np.asarray(o3d.io.read_point_cloud(str(aligned)).points)
+    matrix, shared = reference_transform(report, reference,
         np.asarray(o3d.io.read_triangle_mesh(str(model_path)).vertices))
-    log(f'[ALIGN AWAL] Orientasi SuGaR dimulai dari transformasi 3DGS; {shared:.1%} titik mesh objek '
-        'berdekatan dengan 3DGS pada koordinat asli.')
-    return matrix
+    log(f'[ALIGN AWAL] Orientasi SuGaR dimulai dari transformasi 3DGS; {shared:.1%} titik 3DGS '
+        'berada di dekat mesh objek pada koordinat asli.')
+    return matrix, reference_region(reference)
 
 
 def main():
@@ -300,12 +307,12 @@ def main():
             logger.log('Mencari skala, rotasi dan posisi otomatis (Sim(3)); periksa overlay hasilnya.' if args.auto_align
                        else 'Evaluasi terhadap LiDAR tanpa ICP; model harus sudah selaras.' if args.no_icp
                        else 'Menjalankan penyelarasan ICP dengan skala manual...')
-            initial_transform = None
+            initial_transform = source_region = None
             if args.method == 'SuGaR' and model_path.name != 'object.ply':
                 logger.log('[PERINGATAN] object_mesh/object.ply tidak tersedia; memakai mesh lengkap yang '
                            'dapat memuat latar. Skor belum tentu sepadan dengan 3DGS hasil crop.', level='warning')
             elif args.method == 'SuGaR' and args.auto_align:
-                initial_transform = sugar_initial_transform(output_base(PROJECT_ROOT, args.experiment),
+                initial_transform, source_region = sugar_initial_transform(output_base(PROJECT_ROOT, args.experiment),
                     args.statue_class, args.model_id, model_path, args.gt_lidar, logger.log)
             geo_metrics = compute_chamfer_distance(
                 source_pcd_path=args.model_path,
@@ -316,7 +323,7 @@ def main():
                 lidar_unit=args.lidar_unit,
                 save_aligned_path=str(aligned_out), log=logger.log,
                 allow_weak_alignment=args.allow_weak_alignment,
-                initial_transform=initial_transform
+                initial_transform=initial_transform, source_region=source_region
             )
             chamfer_cm = geo_metrics["chamfer_distance_cm"]
             if geo_metrics.get('alignment_passed') is False:
@@ -346,6 +353,9 @@ def main():
                     alignment_mode='automatic' if args.auto_align else 'manual',
                     **({'allow_weak_alignment': True} if args.allow_weak_alignment else {}),
                     **({} if args.auto_align else {'scale_factor': args.scale_factor})))
+            if source_region is not None:
+                report.update(evaluation_region_version=SUGAR_REGION_VERSION,
+                              evaluation_region_meters=[bound.tolist() for bound in source_region])
             geometry_dir = output_base(PROJECT_ROOT, args.experiment) / args.method.replace("-", "").lower() / args.statue_class / args.model_id / 'geometry'
             geometry_dir.mkdir(parents=True, exist_ok=True)
             temporary = geometry_dir / 'metrics.json.tmp'

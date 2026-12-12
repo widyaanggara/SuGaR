@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 from scipy.spatial import cKDTree
 from pipeline_tools.geometry_alignment import (automatic_similarity_alignment,
-    checked_points, fit_similarity, transform_points, reference_transform, AlignmentRejected)
+    checked_points, fit_similarity, transform_points, reference_transform, reference_region, AlignmentRejected)
 
 
 class SimilarityTests(unittest.TestCase):
@@ -87,6 +87,44 @@ class SimilarityTests(unittest.TestCase):
         self.assertEqual(shared, 1)
         with self.assertRaisesRegex(ValueError, 'tidak cocok'):
             reference_transform(report, transform_points(points, matrix), points + 100)
+
+    def test_surroundings_outside_3dgs_crop_are_excluded_from_sugar_score(self):
+        path = Path(__file__).resolve().parents[1] / 'pipeline_tools/05_evaluate_comparison.py'
+        spec = importlib.util.spec_from_file_location('region_evaluator_test', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        class Cloud:
+            def __init__(self, points):
+                self.points = np.array(points, dtype=float)
+            def scale(self, factor, center):
+                self.points = self.points * factor
+            def transform(self, matrix):
+                self.points = transform_points(self.points, matrix)
+            def compute_point_cloud_distance(self, other):
+                return cKDTree(other.points).query(self.points)[0]
+        class Mesh:
+            def __init__(self, points):
+                self.vertices = points
+            def has_triangles(self):
+                return len(self.vertices) > 0
+            def remove_vertices_by_mask(self, mask):
+                self.vertices = self.vertices[~mask]
+            def sample_points_uniformly(self, number_of_points):
+                return Cloud(self.vertices)
+        rng = np.random.default_rng(6)
+        statue = rng.uniform(size=(400, 3)) * [1, .6, 3]
+        scene = np.concatenate((statue, rng.uniform(size=(1000, 3)) * [1, 1, 3] + [4, 0, 0]))
+        matrix = np.diag([.2, .2, .2, 1.])
+        lidar = transform_points(statue, matrix)
+        start, shared = reference_transform({'alignment_transform': matrix.tolist()}, lidar, scene)
+        self.assertEqual(shared, 1)
+        fake = SimpleNamespace(utility=SimpleNamespace(random=SimpleNamespace(seed=lambda _: None)),
+            io=SimpleNamespace(read_triangle_mesh=lambda _: Mesh(scene), read_point_cloud=lambda _: Cloud(lidar)))
+        with patch.object(module, 'o3d', fake, create=True), patch.object(module, 'O3D_AVAILABLE', True):
+            report = module.compute_chamfer_distance('source', 'lidar', auto_align=True,
+                initial_transform=start, source_region=reference_region(lidar))
+        self.assertEqual(report['chamfer_distance_cm'], 0)
+        self.assertEqual(report['f1_at_2cm_pct'], 100)
 
     def test_alignment_is_repeatable_and_does_not_modify_original_points(self):
         source = np.random.default_rng(3).uniform(size=(150, 3)) * [1, 2, 4]

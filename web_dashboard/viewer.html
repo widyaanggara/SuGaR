@@ -106,6 +106,35 @@
     .tsep{width:1px;height:20px;background:var(--line-2);margin:0 4px}
     .cam-select{height:28px;max-width:150px;background:var(--panel-2);border:1px solid var(--line-2);border-radius:6px;padding:0 6px;color:var(--text)}
 
+    .navgizmo{position:absolute;top:64px;right:14px;width:100px;height:100px;z-index:5;cursor:pointer;touch-action:none}
+    /* Timeline (keyframe kamera) */
+    body.timeline-open .viewports{bottom:96px}
+    body.timeline-open .toolbar{bottom:110px}
+    body.timeline-open .stats{bottom:106px}
+    .timeline{position:absolute;left:0;right:0;bottom:0;height:96px;background:var(--panel);border-top:1px solid var(--line-2);display:none;flex-direction:column;z-index:6}
+    body.timeline-open .timeline{display:flex}
+    .tl-bar{display:flex;align-items:center;gap:4px;padding:4px 8px;height:38px;border-bottom:1px solid var(--line)}
+    .tl-bar .tool{height:28px;min-width:30px;font-size:13px}
+    .tl-bar .tool svg{width:15px;height:15px}
+    .tl-bar label{display:flex;align-items:center;gap:5px;color:var(--muted);font-size:12px}
+    .tl-bar input,.tl-bar select{height:26px;background:var(--panel-2);border:1px solid var(--line-2);border-radius:5px;color:var(--text);padding:0 6px;font-size:12px}
+    .tl-bar input[type=number]{width:70px}
+    .tl-bar .spacer{flex:1}
+    .tl-frame{min-width:96px;text-align:center;font:12px ui-monospace,Consolas,monospace;color:var(--text)}
+    .tl-ruler{flex:1;width:100%;display:block;cursor:pointer;touch-action:none}
+    .dialog{position:fixed;inset:0;background:#0009;display:none;place-items:center;z-index:30}
+    .dialog.show{display:grid}
+    .dialog-card{width:min(440px,92vw);background:var(--panel);border:1px solid var(--line-2);border-radius:10px;box-shadow:0 18px 60px #000a;padding:16px 18px;display:grid;gap:10px}
+    .dialog-card h2{margin:0 0 4px;font-size:14px;letter-spacing:.04em;text-transform:uppercase;display:flex;align-items:center;gap:8px}
+    .vrow{display:grid;grid-template-columns:120px 1fr;align-items:center;gap:10px;font-size:13px;color:var(--muted)}
+    .vrow select,.vrow input{height:30px;background:var(--panel-2);border:1px solid var(--line-2);border-radius:6px;color:var(--text);padding:0 8px;font-size:13px;width:100%}
+    .vrange{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+    .vactions{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
+    .vprogress{display:none;gap:6px}
+    .vprogress.show{display:grid}
+    .vprogress .bar{height:6px;background:var(--panel-2);border-radius:3px;overflow:hidden}
+    .vprogress .bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .1s}
+    .vprogress span{font-size:12px;color:var(--muted)}
     .stats{position:absolute;right:10px;bottom:10px;padding:6px 9px;border-radius:6px;background:#000a;border:1px solid var(--line);font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--muted);pointer-events:none;text-align:right;z-index:4}
     .stats b{color:var(--text);font-weight:600}
     .hint{position:absolute;right:12px;top:10px;color:var(--faint);font-size:11px;pointer-events:none;z-index:4;text-align:right;max-width:60%}
@@ -203,6 +232,10 @@
     <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></symbol>
     <symbol id="i-grid" viewBox="0 0 24 24"><path d="M3 9h18M3 15h18M9 3v18M15 3v18"/><rect x="3" y="3" width="18" height="18" rx="2"/></symbol>
     <symbol id="i-axes" viewBox="0 0 24 24"><path d="M12 13V3M12 13l-8 6M12 13l8 6"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="9" ry="9"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><ellipse cx="12" cy="12" rx="3.5" ry="9"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
     <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
   </svg>
@@ -239,6 +272,7 @@
         <span class="tsep"></span>
         <button class="tool" id="toolFocus" title="Fokus ke objek (F)"><svg class="icon"><use href="#i-focus"/></svg><span class="k">F</span></button>
         <button class="tool" id="toolReset" title="Kembali ke tampilan awal (R)"><svg class="icon"><use href="#i-reset"/></svg><span class="k">R</span></button>
+        <button class="tool" id="toolRotate" title="Putar / luruskan model dengan lingkaran (L)"><svg class="icon"><use href="#i-rotate"/></svg>Putar<span class="k">L</span></button>
         <span class="tsep"></span>
         <button class="tool" id="camPrev" title="Kamera training sebelumnya ([)"><svg class="icon"><use href="#i-prev"/></svg></button>
         <select class="cam-select" id="camSelect" title="Lihat dari kamera training"><option value="">Kamera training</option></select>
@@ -246,8 +280,28 @@
         <span class="tsep"></span>
         <div class="seg mesh-mode bar-seg" id="meshModeBar" title="Tampilan mesh (seperti viewport shading Blender)"><button data-v="wire" title="Wireframe (1)">Wire</button><button data-v="solid" class="on" title="Solid (2)">Solid</button><button data-v="material" title="Material Preview (3)">Material</button></div>
         <span class="tsep"></span>
+        <button class="tool" id="toolTimeline" title="Timeline keyframe kamera &amp; render video (V)"><svg class="icon"><use href="#i-film"/></svg>Video</button>
+        <span class="tsep"></span>
         <button class="tool" id="toolShot" title="Simpan screenshot PNG (P)"><svg class="icon"><use href="#i-shot"/></svg></button>
         <button class="tool" id="toolFull" title="Layar penuh"><svg class="icon"><use href="#i-full"/></svg></button>
+      </div>
+      <canvas class="navgizmo" id="navGizmo" title="Klik bola sumbu untuk tampilan depan/samping/atas · drag untuk memutar"></canvas>
+      <div class="timeline" id="timeline">
+        <div class="tl-bar">
+          <button class="tool" id="tlPrev" title="Keyframe sebelumnya"><svg class="icon"><use href="#i-prev"/></svg></button>
+          <button class="tool" id="tlPlay" title="Putar / jeda (Spasi)"><svg class="icon"><use href="#i-play" id="tlPlayIcon"/></svg></button>
+          <button class="tool" id="tlNext" title="Keyframe berikutnya"><svg class="icon"><use href="#i-next"/></svg></button>
+          <button class="tool" id="tlAdd" title="Tambah / perbarui keyframe dari posisi kamera sekarang (K)">+ Key</button>
+          <button class="tool" id="tlDel" title="Hapus keyframe di frame ini (Delete)">− Key</button>
+          <button class="tool" id="tlClear" title="Hapus semua keyframe">Hapus semua</button>
+          <span class="tl-frame" id="tlFrame">0 / 150</span>
+          <span class="spacer"></span>
+          <label title="Kecepatan timeline (frame per detik)">FPS <select id="tlFps"><option>12</option><option>24</option><option selected>30</option><option>60</option></select></label>
+          <label title="Panjang timeline dalam frame">Frame <input type="number" id="tlLength" min="2" max="7200" step="1" value="150"></label>
+          <span class="tl-frame" id="tlDuration">5,0 dtk</span>
+          <button class="btn primary" id="tlRender" title="Render video dari keyframe"><svg class="icon"><use href="#i-film"/></svg>Render video</button>
+        </div>
+        <canvas class="tl-ruler" id="tlRuler"></canvas>
       </div>
       <div class="hint" id="hint">Kiri: putar · Kanan: geser · Scroll: zoom · Klik ganda: titik pusat · <kbd>H</kbd> bantuan</div>
       <div class="stats" id="stats"></div>
@@ -261,6 +315,7 @@
       <button class="tool" id="railAxes" title="Sumbu XYZ"><svg class="icon"><use href="#i-axes"/></svg></button>
       <button class="tool" id="railCams" title="Posisi kamera training"><svg class="icon"><use href="#i-cam"/></svg></button>
       <span class="rsep"></span>
+      <button class="tool" id="railRotate" title="Lingkaran putar model: luruskan patung (L)"><svg class="icon"><use href="#i-rotate"/></svg></button>
       <button class="tool" id="railFocus" title="Fokus ke objek (F)"><svg class="icon"><use href="#i-focus"/></svg></button>
     </nav>
 
@@ -307,6 +362,7 @@
           <label class="check"><input type="checkbox" id="showAxes">Sumbu XYZ</label>
           <label class="check"><input type="checkbox" id="showCams">Posisi kamera training</label>
           <label class="check"><input type="checkbox" id="flipUp">Balik arah atas</label>
+          <button class="btn" id="rotationReset" style="justify-self:start;height:26px;font-size:12px" title="Hapus putaran manual dari lingkaran Putar" disabled>Reset putaran</button>
           <p class="note" id="upNote">Arah atas dihitung dari rata-rata orientasi kamera training.</p>
         </div>
       </div>
@@ -314,6 +370,22 @@
   </div>
 
   <div class="toast" id="toast" role="alert"></div>
+  <div class="dialog" id="videoDialog"><div class="dialog-card">
+    <h2><svg class="icon"><use href="#i-film"/></svg>Video settings</h2>
+    <div class="vrow"><span>Resolusi</span><select id="vRes">
+      <option value="1280x720">1280×720 (HD)</option><option value="1920x1080" selected>1920×1080 (Full HD)</option>
+      <option value="2560x1440">2560×1440 (2K)</option><option value="3840x2160">3840×2160 (4K)</option>
+      <option value="1080x1920">1080×1920 (vertikal)</option><option value="1080x1080">1080×1080 (persegi)</option>
+      <option value="window">Sesuai jendela viewer</option></select></div>
+    <div class="vrow"><span>Format</span><select id="vFormat"><option value="mp4">MP4 (H.264)</option></select></div>
+    <div class="vrow"><span>Frame rate</span><select id="vFps"><option>24</option><option>25</option><option selected>30</option><option>50</option><option>60</option></select></div>
+    <div class="vrow"><span>Bitrate</span><select id="vBitrate"><option value="0.05">Rendah</option><option value="0.1">Sedang</option><option value="0.2" selected>Tinggi</option><option value="0.35">Sangat tinggi</option></select></div>
+    <div class="vrow"><span>Panel</span><select id="vPanels"><option value="A">Panel A</option><option value="B">Panel B</option><option value="AB">A | B berdampingan</option></select></div>
+    <div class="vrow"><span>Frame range</span><div class="vrange"><input type="number" id="vFirst" min="0" step="1" title="Frame pertama"><input type="number" id="vLast" min="0" step="1" title="Frame terakhir"></div></div>
+    <label class="check"><input type="checkbox" id="vHideHelpers" checked>Sembunyikan grid, sumbu &amp; kamera training</label>
+    <div class="vprogress" id="vProgress"><div class="bar"><i id="vBar"></i></div><span id="vStatus"></span></div>
+    <div class="vactions"><button class="btn" id="vCancel">Batal</button><button class="btn primary" id="vStart">Render</button></div>
+  </div></div>
   <div class="help" id="help"><div class="help-card">
     <h2>Kontrol viewer</h2>
     <table>
@@ -326,6 +398,8 @@
       <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Kamera training sebelumnya / berikutnya</td></tr>
       <tr><td><kbd>1</kbd>–<kbd>3</kbd></td><td>Tampilan mesh: wireframe, solid, material preview</td></tr>
       <tr><td><kbd>C</kbd> · <kbd>P</kbd></td><td>Mode bandingkan · screenshot</td></tr>
+      <tr><td><kbd>L</kbd></td><td>Lingkaran putar: luruskan model (tersimpan per patung)</td></tr>
+      <tr><td><kbd>V</kbd> · <kbd>K</kbd> · <kbd>Spasi</kbd></td><td>Timeline video · tambah keyframe · putar/jeda</td></tr>
     </table>
     <p class="note">Mode bandingkan memuat aset ke dua panel (A dan B) dengan kamera yang sama, misalnya Gaussian 3DGS di A dan mesh SuGaR di B.</p>
     <button class="btn primary" id="helpClose" style="justify-self:end">Tutup</button>

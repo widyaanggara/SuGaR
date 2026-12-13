@@ -2,6 +2,7 @@
 // Two viewports (A | B) share one camera so 3DGS and SuGaR can be compared from the same view.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
@@ -16,7 +17,9 @@ const settings = {sh: 3, opacity: 1, meshMode: 'solid', doubleSide: true, wireOv
 const state = {
   scene: null, assets: [], localAssets: [], cameras: [], up: [0, -1, 0],
   compare: false, mode: 'orbit', generation: 0, scale: 1,
-  focusLocal: new THREE.Vector3(), home: null, orbitDistance: 1, camIndex: -1, openGroups: new Set(),
+  focusLocal: new THREE.Vector3(), home: null,
+  userRotation: new THREE.Quaternion(), worldOffset: new THREE.Vector3(),   // manual straightening (rotate gizmo)
+  orbitDistance: 1, camIndex: -1, openGroups: new Set(),
 };
 
 // ---------------------------------------------------------------- camera & controls
@@ -707,10 +710,21 @@ function applySettingsAll() {
 }
 
 // ---------------------------------------------------------------- scene frame (up axis, focus, helpers)
+// Scene orientation: the up direction from the training cameras, then the user's own rotation
+// from the rotate gizmo. worldOffset keeps the statue in place while it turns.
 function worldQuaternion() {
   const up = new THREE.Vector3(...state.up).normalize();
   if (settings.flipUp) up.negate();
-  return new THREE.Quaternion().setFromUnitVectors(up, Y_UP);
+  return state.userRotation.clone().multiply(new THREE.Quaternion().setFromUnitVectors(up, Y_UP));
+}
+
+function applyWorldTransform() {
+  const q = worldQuaternion();
+  for (const vp of [viewports.A, viewports.B].filter(Boolean)) {
+    vp.world.quaternion.copy(q);
+    vp.world.position.copy(state.worldOffset);
+    vp.world.updateMatrixWorld(true);
+  }
 }
 
 function cameraAxes(cam) {
@@ -761,15 +775,11 @@ function cameraFocus(cameras) {
 }
 
 function toAligned(local) {
-  return local.clone().applyQuaternion(worldQuaternion());
+  return local.clone().applyQuaternion(worldQuaternion()).add(state.worldOffset);
 }
 
 function setupFrame() {
-  const q = worldQuaternion();
-  for (const vp of [viewports.A, viewports.B].filter(Boolean)) {
-    vp.world.quaternion.copy(q);
-    vp.world.updateMatrixWorld(true);
-  }
+  applyWorldTransform();
   const result = cameraFocus(state.cameras);
   if (result) {
     state.focusLocal.copy(result.focus);
@@ -942,7 +952,7 @@ function onFirstObject(vp, object) {
   floorPlaced = true;
   state.floorY = box.min.y;
   if (!state.cameras.length) {
-    state.focusLocal.copy(box.getCenter(new THREE.Vector3()).applyQuaternion(worldQuaternion().invert()));
+    state.focusLocal.copy(box.getCenter(new THREE.Vector3()).sub(state.worldOffset).applyQuaternion(worldQuaternion().invert()));
     state.scale = box.getSize(new THREE.Vector3()).length() || 1;
     camera.near = state.scale * 0.002;
     camera.far = state.scale * 400;
@@ -961,7 +971,7 @@ function goToCamera(index) {
   const cam = state.cameras[index];
   const {position, right, down, forward} = cameraAxes(cam);
   const basis = new THREE.Matrix4().makeBasis(right, down.clone().negate(), forward.clone().negate()).setPosition(position);
-  basis.premultiply(new THREE.Matrix4().makeRotationFromQuaternion(worldQuaternion()));
+  basis.premultiply(new THREE.Matrix4().compose(state.worldOffset, worldQuaternion(), new THREE.Vector3(1, 1, 1)));
   const scale = new THREE.Vector3();
   basis.decompose(camera.position, camera.quaternion, scale);
   setFov(THREE.MathUtils.radToDeg(2 * Math.atan(cam.height / (2 * cam.fy))));
@@ -1016,7 +1026,7 @@ async function setCompare(on) {
   $('compareBtn').classList.toggle('active', on);
   if (on && !viewports.B) {
     viewports.B = new Viewport('B', $('vpB'));
-    viewports.B.world.quaternion.copy(worldQuaternion());
+    applyWorldTransform();
     buildViewportHelpers(viewports.B, frustumGeometry);
     viewports.B.scene.background = new THREE.Color(settings.bg);
     const pick = defaultAsset('B');
@@ -1066,6 +1076,7 @@ function formatSize(bytes) {
 function assetMeta(asset) {
   const parts = [kindLabel[asset.kind] || asset.kind];
   if (asset.kind === 'gaussian' && asset.count) parts.push(`${formatCount(asset.count)} splat`);
+  if (asset.kind === 'mesh' && asset.count) parts.push(`${formatCount(asset.count)} verteks`);
   if (asset.kind === 'mesh' && asset.faces) parts.push(`${formatCount(asset.faces)} face`);
   if (asset.kind === 'points' && asset.count) parts.push(`${formatCount(asset.count)} titik`);
   parts.push(formatSize(asset.size));
@@ -1229,6 +1240,8 @@ async function openScene(cls, mdl) {
   state.floorY = undefined;
   state.focusLocal.set(0, 0, 0);
   state.scale = 1;
+  setRotateTool(false);
+  loadRotation(cls, mdl);
   floorPlaced = false;
   renderAssetTree();
   $('sceneSelect').value = `${cls}/${mdl}`;
@@ -1236,6 +1249,8 @@ async function openScene(cls, mdl) {
   url.searchParams.set('class', cls);
   url.searchParams.set('model', mdl);
   history.replaceState(null, '', url);
+  state.scene = {class_name: cls, model_id: mdl};   // keyframes are stored per statue
+  loadTimeline();
   let data;
   try {
     data = await api(`/api/viewer/assets/${encodeURIComponent(cls)}/${encodeURIComponent(mdl)}`);
@@ -1407,7 +1422,11 @@ window.addEventListener('keydown', event => {
     c: () => setCompare(!state.compare), p: () => { screenshotRequested = true; },
     '[': () => goToCamera(state.camIndex - 1), ']': () => goToCamera(state.camIndex + 1),
     1: () => setMeshMode('wire'), 2: () => setMeshMode('solid'), 3: () => setMeshMode('material'),
-    escape: () => { $('help').classList.remove('show'); toggleSettings(false); },
+    escape: () => { $('help').classList.remove('show'); toggleSettings(false); if (!timeline.exporting) $('videoDialog').classList.remove('show'); },
+    l: () => setRotateTool(!gizmo.enabled),
+    v: () => toggleTimeline(), k: () => { if (!timeline.open) toggleTimeline(true); addKeyframe(); },
+    ' ': () => { if (timeline.open) { document.activeElement?.blur?.(); setPlaying(!timeline.playing); } },
+    delete: () => { if (timeline.open) deleteKeyframe(); },
     t: () => toggleSettings(),
   };
   if (actions[key]) {
@@ -1621,6 +1640,803 @@ function captureScreenshot() {
   }, 'image/png');
 }
 
+// ---------------------------------------------------------------- navigation gizmo (Blender-style)
+// Axis balls in the top-right corner. Labels follow Blender (Z up): X = +X, Y = −Z, Z = +Y of the
+// viewer's Y-up world. Click a ball to look along that axis; drag the gizmo to orbit.
+const NAV_AXES = [
+  {label: 'X', dir: new THREE.Vector3(1, 0, 0), color: '#e8484f', dim: '#8a2f33'},
+  {label: 'Y', dir: new THREE.Vector3(0, 0, -1), color: '#7fbd2b', dim: '#4c701c'},
+  {label: 'Z', dir: new THREE.Vector3(0, 1, 0), color: '#3a86e8', dim: '#24508a'},
+];
+const nav = {hover: null, drag: null, anim: null};
+const navCanvas = $('navGizmo');
+
+function navLayout() {
+  const size = navCanvas.clientWidth;
+  const inverse = camera.quaternion.clone().invert();
+  const radius = size * 0.34, centre = size / 2;
+  const balls = [];
+  for (const axis of NAV_AXES) {
+    for (const sign of [1, -1]) {
+      const v = axis.dir.clone().multiplyScalar(sign).applyQuaternion(inverse);
+      balls.push({axis, sign, x: centre + v.x * radius, y: centre - v.y * radius, depth: v.z,
+        r: sign > 0 ? size * 0.1 : size * 0.085, dir: axis.dir.clone().multiplyScalar(sign)});
+    }
+  }
+  return {size, centre, balls: balls.sort((a, b) => a.depth - b.depth)};   // far balls first
+}
+
+function drawNavGizmo() {
+  const ratio = window.devicePixelRatio || 1;
+  const L = navLayout();
+  if (!L.size) return;
+  if (navCanvas.width !== Math.round(L.size * ratio)) navCanvas.width = navCanvas.height = Math.round(L.size * ratio);
+  const g = navCanvas.getContext('2d');
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, L.size, L.size);
+  if (nav.hover || nav.drag) {   // faint disc while the gizmo is in use, as in Blender
+    g.fillStyle = '#ffffff18';
+    g.beginPath();
+    g.arc(L.centre, L.centre, L.size / 2 - 1, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.font = `bold ${Math.round(L.size * 0.12)}px system-ui, sans-serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  for (const ball of L.balls) {
+    const hovered = nav.hover && nav.hover.axis === ball.axis && nav.hover.sign === ball.sign;
+    if (ball.sign > 0) {
+      g.strokeStyle = ball.axis.color;
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(L.centre, L.centre);
+      g.lineTo(ball.x, ball.y);
+      g.stroke();
+    }
+    g.beginPath();
+    g.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2);
+    g.fillStyle = ball.sign > 0 ? ball.axis.color : (hovered ? ball.axis.color : ball.axis.dim + 'cc');
+    g.fill();
+    if (ball.sign < 0) {
+      g.strokeStyle = ball.axis.color;
+      g.lineWidth = 1.5;
+      g.stroke();
+    }
+    if (hovered) {
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 1.5;
+      g.stroke();
+    }
+    if (ball.sign > 0 || hovered) {
+      g.fillStyle = ball.sign > 0 ? '#111' : '#fff';
+      g.fillText(ball.sign > 0 ? ball.axis.label : `-${ball.axis.label}`, ball.x, ball.y + 0.5);
+    }
+  }
+}
+
+function navHit(event) {
+  const rect = navCanvas.getBoundingClientRect();
+  const x = event.clientX - rect.left, y = event.clientY - rect.top;
+  const balls = navLayout().balls.slice().reverse();   // nearest first
+  return balls.find(b => Math.hypot(b.x - x, b.y - y) <= b.r + 2) || null;
+}
+
+// Smoothly turn the camera to look at the target from direction `dir` (world, unit).
+function viewFromAxis(dir) {
+  if (state.mode === 'fly') setMode('orbit', false);
+  const target = controls.target.clone();
+  const distance = camera.position.distanceTo(target) || state.scale;
+  const from = camera.position.clone().sub(target).normalize();
+  const to = dir.clone().normalize();
+  if (Math.abs(to.y) > 0.999) to.add(new THREE.Vector3(0, 0, 1e-3)).normalize();   // avoid looking exactly along "up"
+  nav.anim = {from, to, target, distance, start: performance.now(), duration: 280};
+  setPlaying?.(false);
+  invalidate(400);
+}
+
+function navTick(now) {
+  if (!nav.anim) return;
+  const a = nav.anim;
+  const t = Math.min(1, (now - a.start) / a.duration), s = t * t * (3 - 2 * t);
+  const q = new THREE.Quaternion().setFromUnitVectors(a.from, a.to);
+  const dir = a.from.clone().applyQuaternion(new THREE.Quaternion().slerp(q, s));
+  camera.position.copy(a.target).addScaledVector(dir, a.distance);
+  camera.lookAt(a.target);
+  invalidate();
+  if (t >= 1) nav.anim = null;
+}
+
+navCanvas.addEventListener('pointerdown', event => {
+  navCanvas.setPointerCapture(event.pointerId);
+  nav.drag = {x: event.clientX, y: event.clientY, moved: false, ball: navHit(event)};
+  nav.anim = null;
+  if (state.mode === 'fly') setMode('orbit', false);
+});
+navCanvas.addEventListener('pointermove', event => {
+  if (!nav.drag) {
+    const hit = navHit(event);
+    if (hit?.axis !== nav.hover?.axis || hit?.sign !== nav.hover?.sign) {
+      nav.hover = hit;
+      invalidate();
+    }
+    if (!nav.hover) nav.hover = {axis: null};   // keep the disc while over the gizmo
+    return;
+  }
+  const dx = event.clientX - nav.drag.x, dy = event.clientY - nav.drag.y;
+  if (!nav.drag.moved && Math.hypot(dx, dy) < 3) return;
+  nav.drag.moved = true;
+  nav.drag.x = event.clientX;
+  nav.drag.y = event.clientY;
+  const offset = camera.position.clone().sub(controls.target);
+  const spherical = new THREE.Spherical().setFromVector3(offset);
+  spherical.theta -= dx * 0.012;
+  spherical.phi = THREE.MathUtils.clamp(spherical.phi - dy * 0.012, 0.001, Math.PI - 0.001);
+  camera.position.copy(controls.target).add(new THREE.Vector3().setFromSpherical(spherical));
+  camera.lookAt(controls.target);
+  invalidate();
+});
+navCanvas.addEventListener('pointerup', event => {
+  if (nav.drag && !nav.drag.moved && nav.drag.ball) viewFromAxis(nav.drag.ball.dir);
+  nav.drag = null;
+  nav.hover = navHit(event) || {axis: null};
+  invalidate();
+});
+navCanvas.addEventListener('pointerleave', () => {
+  if (nav.drag) return;
+  nav.hover = null;
+  invalidate();
+});
+
+// ---------------------------------------------------------------- rotate gizmo (straighten the model)
+// Rings around the statue: dragging one turns the whole scene about the statue centre. The grid
+// stays level, so it can serve as the reference for "upright". Saved per statue in this browser,
+// so camera keyframes keep matching after a reload.
+const ROTATION_KEY = 'togoglab.viewer.rotation.';
+let rotationScene = null;
+const gizmoPivot = new THREE.Object3D();
+viewports.A.scene.add(gizmoPivot);
+const gizmo = new TransformControls(camera, $('vpA'));
+gizmo.setMode('rotate');
+gizmo.setSpace('world');
+gizmo.size = 1.2;
+// Blender look: X red, Z (up = the viewer's Y) blue, Y green; white view ring and highlight.
+gizmo.setColors(0xe8484f, 0x3a86e8, 0x7fbd2b, 0xffffff);
+gizmo._gizmo.materialLib.activeTransparent.opacity = 0.55;
+gizmo.attach(gizmoPivot);
+gizmo.enabled = false;
+const gizmoHelper = gizmo.getHelper();
+gizmoHelper.visible = false;
+viewports.A.scene.add(gizmoHelper);
+let gizmoStart = null;
+
+function loadRotation(cls, mdl) {
+  rotationScene = `${ROTATION_KEY}${cls}/${mdl}`;
+  state.userRotation.identity();
+  state.worldOffset.set(0, 0, 0);
+  try {
+    const saved = JSON.parse(localStorage.getItem(rotationScene) || 'null');
+    if (saved?.q?.length === 4 && saved?.offset?.length === 3 && [...saved.q, ...saved.offset].every(Number.isFinite)) {
+      state.userRotation.fromArray(saved.q).normalize();
+      state.worldOffset.fromArray(saved.offset);
+    }
+  } catch { /* corrupt entry: no rotation */ }
+  $('rotationReset').disabled = state.userRotation.equals(new THREE.Quaternion());
+}
+
+function saveRotation() {
+  if (!rotationScene) return;
+  try {
+    if (state.userRotation.equals(new THREE.Quaternion())) localStorage.removeItem(rotationScene);
+    else localStorage.setItem(rotationScene, JSON.stringify({q: state.userRotation.toArray(), offset: state.worldOffset.toArray()}));
+  } catch { /* storage unavailable */ }
+  $('rotationReset').disabled = state.userRotation.equals(new THREE.Quaternion());
+}
+
+function setRotateTool(on) {
+  gizmo.enabled = on;
+  gizmoHelper.visible = on;
+  if (on) {
+    gizmoPivot.position.copy(toAligned(state.focusLocal));
+    gizmoPivot.quaternion.identity();
+    gizmoPivot.updateMatrixWorld();
+    setMode('orbit', false);
+  }
+  $('toolRotate').classList.toggle('active', on);
+  $('railRotate').classList.toggle('active', on);
+  $('hint').innerHTML = on
+    ? 'Drag lingkaran <b style="color:#e8574a">merah</b> / <b style="color:#5fc35f">hijau</b> / <b style="color:#5a8ef0">biru</b> untuk memutar model sampai tegak terhadap grid · <kbd>L</kbd> selesai'
+    : 'Kiri: putar · Kanan: geser · Scroll: zoom · Klik ganda: titik pusat · <kbd>H</kbd> bantuan';
+  invalidate();
+}
+
+// Re-level the floor grid and home view after the orientation changed.
+function refreshAfterRotation() {
+  const box = robustBounds(viewports.A.visibleObjects());
+  if (box) state.floorY = box.min.y;
+  buildHelpers();
+  computeHome();
+  invalidate();
+}
+
+gizmo.addEventListener('dragging-changed', event => { controls.enabled = !event.value; });
+gizmo.addEventListener('mouseDown', () => {
+  gizmoPivot.quaternion.identity();
+  gizmoStart = {rotation: state.userRotation.clone(), pivot: gizmoPivot.position.clone()};
+});
+gizmo.addEventListener('objectChange', () => {
+  if (!gizmoStart) return;
+  state.userRotation.copy(gizmoPivot.quaternion).multiply(gizmoStart.rotation).normalize();
+  // Keep the statue centre where it is: offset = pivot − R · centre.
+  state.worldOffset.copy(gizmoStart.pivot).sub(state.focusLocal.clone().applyQuaternion(worldQuaternion()));
+  applyWorldTransform();
+  invalidate();
+});
+gizmo.addEventListener('mouseUp', () => {
+  gizmoStart = null;
+  gizmoPivot.quaternion.identity();   // rings back to the world axes for the next turn
+  saveRotation();
+  refreshAfterRotation();
+});
+
+$('toolRotate').addEventListener('click', () => setRotateTool(!gizmo.enabled));
+$('railRotate').addEventListener('click', () => setRotateTool(!gizmo.enabled));
+$('rotationReset').addEventListener('click', () => {
+  const centre = toAligned(state.focusLocal);
+  state.userRotation.identity();
+  state.worldOffset.set(0, 0, 0);
+  state.worldOffset.copy(centre).sub(toAligned(state.focusLocal));   // statue stays in view
+  applyWorldTransform();
+  if (gizmo.enabled) gizmoPivot.position.copy(toAligned(state.focusLocal));
+  if (state.worldOffset.lengthSq() < 1e-12) state.worldOffset.set(0, 0, 0);
+  saveRotation();
+  refreshAfterRotation();
+});
+
+// ---------------------------------------------------------------- timeline & video render
+// Camera keyframes on a frame timeline (like SuperSplat): position, orbit target and field of
+// view, joined by a smooth spline. Saved per statue in this browser. "Render video" steps through
+// the timeline frame by frame, waits until Spark has sorted the splats for each view, and encodes
+// H.264 with WebCodecs into an MP4 written here, so the video is sharp whatever the GPU speed.
+const TIMELINE_KEY = 'togoglab.viewer.timeline.';
+const timeline = {open: false, fps: 30, length: 150, frame: 0, keys: [], playing: false, drag: null, exporting: false};
+
+function timelineStorageKey() {
+  return state.scene ? `${TIMELINE_KEY}${state.scene.class_name}/${state.scene.model_id}` : null;
+}
+
+function saveTimeline() {
+  const key = timelineStorageKey();
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify({fps: timeline.fps, length: timeline.length, keys: timeline.keys}));
+  } catch { /* storage full or disabled: keyframes only live for this visit */ }
+}
+
+function loadTimeline() {
+  timeline.playing = false;
+  timeline.frame = 0;
+  timeline.keys = [];
+  timeline.fps = 30;
+  timeline.length = 150;
+  try {
+    const saved = JSON.parse(localStorage.getItem(timelineStorageKey()) || 'null');
+    if (saved && Array.isArray(saved.keys)) {
+      timeline.fps = [12, 24, 30, 60].includes(saved.fps) ? saved.fps : 30;
+      timeline.length = Math.max(2, Math.min(7200, Math.round(saved.length) || 150));
+      timeline.keys = saved.keys.filter(k => Number.isInteger(k.frame) && k.position?.length === 3
+        && k.target?.length === 3 && Number.isFinite(k.fov)).sort((a, b) => a.frame - b.frame);
+    }
+  } catch { /* corrupt entry: start empty */ }
+  $('tlFps').value = String(timeline.fps);
+  $('tlLength').value = String(timeline.length);
+  updateTimelineUi();
+}
+
+function currentPose() {
+  const look = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  // In fly mode the orbit target sits just in front of the lens; store a target at orbit distance.
+  const target = state.mode === 'fly'
+    ? camera.position.clone().addScaledVector(look, state.orbitDistance || state.scale)
+    : controls.target.clone();
+  return {position: camera.position.toArray(), target: target.toArray(), fov: camera.fov};
+}
+
+function applyPose(pose) {
+  if (state.mode === 'fly') setMode('orbit', false);
+  camera.position.fromArray(pose.position);
+  controls.target.fromArray(pose.target);
+  camera.lookAt(controls.target);
+  if (Math.abs(camera.fov - pose.fov) > 1e-6) {
+    camera.fov = pose.fov;
+    camera.updateProjectionMatrix();
+  }
+  camera.updateMatrixWorld();
+  invalidate();
+}
+
+// The timeline loops like SuperSplat: frame `length` is frame 0 again, so after the last keyframe
+// the camera travels back to the first one. The camera is interpolated around its target in
+// spherical terms (distance, horizontal and vertical angle), so a turn around the statue keeps its
+// distance instead of cutting the corner. A cubic Hermite spline with Catmull-Rom tangents runs
+// through the keyframes, smooth across the loop seam; two identical neighbours make a still hold.
+function samplePose(frame) {
+  const keys = timeline.keys, n = keys.length, period = timeline.length;
+  if (!n) return null;
+  if (n === 1) return keys[0];
+  const spherical = new THREE.Spherical();
+  const raw = keys.map(k => {
+    spherical.setFromVector3(new THREE.Vector3().fromArray(k.position).sub(new THREE.Vector3().fromArray(k.target)));
+    return [...k.target, spherical.radius, spherical.theta, spherical.phi, k.fov];
+  });
+  // Unwrap the horizontal angle along the loop (key 0 again after the last one) so every step
+  // takes the short way round; `winding` is how far one full loop turns.
+  const theta = [raw[0][4]];
+  for (let j = 1; j <= n; j++) {
+    const previous = theta[j - 1], value = raw[j % n][4];
+    theta.push(previous + Math.atan2(Math.sin(value - previous), Math.cos(value - previous)));
+  }
+  const winding = theta[n] - theta[0];
+  const at = j => {
+    const wraps = Math.floor(j / n), index = ((j % n) + n) % n;
+    const v = raw[index].slice();
+    v[4] = theta[index] + wraps * winding;
+    return {frame: keys[index].frame + wraps * period, v};
+  };
+  const same = (a, b) => a.v.every((value, m) => Math.abs(value - b.v[m]) < 1e-6 * (1 + Math.abs(value)));
+  const tangent = j => {
+    const a = at(j - 1), here = at(j), b = at(j + 1);
+    if (same(a, here) || same(here, b)) return here.v.map(() => 0);   // hold: no overshoot
+    return a.v.map((value, m) => (b.v[m] - value) / (b.frame - a.frame));
+  };
+  let f = ((frame % period) + period) % period;
+  if (f < keys[0].frame) f += period;   // before the first keyframe: still on the way back to it
+  let i = 0;
+  while (i < n - 1 && keys[i + 1].frame <= f) i++;
+  const k0 = at(i), k1 = at(i + 1), m0 = tangent(i), m1 = tangent(i + 1), dt = k1.frame - k0.frame;
+  const s = (f - k0.frame) / dt, s2 = s * s, s3 = s2 * s;
+  const h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
+  const v = k0.v.map((a, m) => h00 * a + h10 * dt * m0[m] + h01 * k1.v[m] + h11 * dt * m1[m]);
+  const target = new THREE.Vector3(v[0], v[1], v[2]);
+  spherical.set(Math.max(v[3], 1e-6), THREE.MathUtils.clamp(v[5], 1e-4, Math.PI - 1e-4), v[4]);
+  const position = new THREE.Vector3().setFromSpherical(spherical).add(target);
+  return {position: position.toArray(), target: target.toArray(), fov: v[6]};
+}
+
+function setTimelineFrame(frame, apply = true) {
+  timeline.frame = Math.max(0, Math.min(timeline.length - 0.001, frame));
+  if (apply) {
+    const pose = samplePose(timeline.frame);
+    if (pose) applyPose(pose);
+  }
+  updateTimelineUi();
+}
+
+// Nearest whole frame; frame `length` is frame 0 on the loop.
+const roundFrame = frame => Math.round(frame) % timeline.length;
+const keyAt = frame => timeline.keys.findIndex(k => k.frame === roundFrame(frame));
+
+function addKeyframe() {
+  const frame = roundFrame(timeline.frame);
+  const key = {frame, ...currentPose()};
+  const index = keyAt(frame);
+  if (index >= 0) timeline.keys[index] = key;
+  else timeline.keys.push(key);
+  timeline.keys.sort((a, b) => a.frame - b.frame);
+  saveTimeline();
+  updateTimelineUi();
+  toast(index >= 0 ? `Keyframe frame ${frame} diperbarui.` : `Keyframe ditambahkan di frame ${frame}.`);
+}
+
+function deleteKeyframe() {
+  const index = keyAt(timeline.frame);
+  if (index < 0) return toast('Tidak ada keyframe di frame ini.');
+  timeline.keys.splice(index, 1);
+  saveTimeline();
+  updateTimelineUi();
+}
+
+function jumpKeyframe(direction) {
+  const frame = roundFrame(timeline.frame);
+  const next = direction > 0 ? timeline.keys.find(k => k.frame > frame) : [...timeline.keys].reverse().find(k => k.frame < frame);
+  if (next) setTimelineFrame(next.frame);
+}
+
+function setPlaying(on) {
+  if (on && timeline.keys.length < 2) {
+    toast('Tambahkan minimal 2 keyframe untuk memutar animasi.');
+    on = false;
+  }
+  timeline.playing = on;
+  $('tlPlayIcon').setAttribute('href', on ? '#i-pause' : '#i-play');
+}
+
+function timelineTick(dt) {
+  if (!timeline.playing) return;
+  setTimelineFrame((timeline.frame + dt * timeline.fps) % timeline.length);
+}
+
+function toggleTimeline(on = !timeline.open) {
+  timeline.open = on;
+  document.body.classList.toggle('timeline-open', on);
+  $('toolTimeline').classList.toggle('active', on);
+  if (!on) setPlaying(false);
+  invalidate();
+  requestAnimationFrame(updateTimelineUi);
+}
+
+function updateTimelineUi() {
+  const seconds = (timeline.length / timeline.fps).toLocaleString('id-ID', {maximumFractionDigits: 1, minimumFractionDigits: 1});
+  $('tlFrame').textContent = `${roundFrame(timeline.frame)} / ${timeline.length}`;
+  $('tlDuration').textContent = `${seconds} dtk · ${timeline.keys.length} key`;
+  drawRuler();
+}
+
+// Ruler geometry shared by drawing and pointer handling.
+function rulerLayout() {
+  const canvas = $('tlRuler');
+  const width = canvas.clientWidth, pad = 16;
+  const span = Math.max(1, timeline.length);   // up to `length`, where the loop meets frame 0
+  const step = (width - 2 * pad) / span;
+  return {width, height: canvas.clientHeight, pad, step, x: f => pad + f * step, frame: x => (x - pad) / step};
+}
+
+function drawRuler() {
+  const canvas = $('tlRuler');
+  if (!timeline.open || !canvas.clientWidth) return;
+  const ratio = window.devicePixelRatio || 1;
+  const L = rulerLayout();
+  if (canvas.width !== Math.round(L.width * ratio) || canvas.height !== Math.round(L.height * ratio)) {
+    canvas.width = Math.round(L.width * ratio);
+    canvas.height = Math.round(L.height * ratio);
+  }
+  const g = canvas.getContext('2d');
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, L.width, L.height);
+  const labelEvery = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000].find(n => n * L.step >= 34) || 1000;
+  const tickEvery = [1, 2, 5, 10, 25, 50, 100].find(n => n * L.step >= 5) || labelEvery;
+  const base = L.height - 6;
+  g.font = '11px system-ui, sans-serif';
+  g.textAlign = 'center';
+  for (let f = 0; f <= timeline.length; f += tickEvery) {
+    const x = L.x(f), major = f % labelEvery === 0;
+    g.fillStyle = major ? '#77716b' : '#45413e';
+    g.fillRect(Math.round(x), base - (major ? 9 : 5), 1, major ? 9 : 5);
+    if (major) {
+      g.fillStyle = '#a39d97';
+      g.fillText(String(f), x, base - 13);
+    }
+  }
+  if (timeline.keys.length > 1) {   // ghost of the first keyframe at the loop end
+    const x = L.x(timeline.length), y = 12;
+    g.strokeStyle = '#f0a030';
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.moveTo(x, y - 5); g.lineTo(x + 5, y); g.lineTo(x, y + 5); g.lineTo(x - 5, y);
+    g.closePath();
+    g.stroke();
+  }
+  for (const key of timeline.keys) {   // keyframe diamonds
+    const x = L.x(key.frame), y = 12;
+    g.fillStyle = key.frame === roundFrame(timeline.frame) ? '#ffd08a' : '#f0a030';
+    g.beginPath();
+    g.moveTo(x, y - 6); g.lineTo(x + 6, y); g.lineTo(x, y + 6); g.lineTo(x - 6, y);
+    g.closePath();
+    g.fill();
+  }
+  const x = L.x(timeline.frame);   // playhead
+  g.fillStyle = '#c2402f';
+  g.fillRect(Math.round(x), 0, 2, L.height);
+  const label = String(roundFrame(timeline.frame));
+  const w = g.measureText(label).width + 10;
+  g.fillRect(x - w / 2, base - 26, w, 16);
+  g.fillStyle = '#fff';
+  g.fillText(label, x, base - 14);
+}
+
+$('tlRuler').addEventListener('pointerdown', event => {
+  const canvas = $('tlRuler'), rect = canvas.getBoundingClientRect(), L = rulerLayout();
+  const x = event.clientX - rect.left, y = event.clientY - rect.top;
+  const hit = timeline.keys.find(k => Math.abs(L.x(k.frame) - x) <= 7 && y <= 22);
+  setPlaying(false);
+  canvas.setPointerCapture(event.pointerId);
+  timeline.drag = hit ? {key: hit, moved: false} : {scrub: true};
+  if (hit) setTimelineFrame(hit.frame);
+  else setTimelineFrame(Math.round(L.frame(x)));
+});
+$('tlRuler').addEventListener('pointermove', event => {
+  if (!timeline.drag) return;
+  const rect = $('tlRuler').getBoundingClientRect(), L = rulerLayout();
+  const frame = Math.max(0, Math.min(timeline.length - 1, Math.round(L.frame(event.clientX - rect.left))));
+  if (timeline.drag.scrub) return setTimelineFrame(frame);
+  const key = timeline.drag.key;
+  if (frame !== key.frame && keyAt(frame) < 0) {   // move the keyframe, never onto another one
+    key.frame = frame;
+    timeline.drag.moved = true;
+    timeline.keys.sort((a, b) => a.frame - b.frame);
+    setTimelineFrame(frame, false);
+  }
+});
+$('tlRuler').addEventListener('pointerup', () => {
+  if (timeline.drag?.moved) {
+    saveTimeline();
+    setTimelineFrame(timeline.frame);
+  }
+  timeline.drag = null;
+});
+$('toolTimeline').addEventListener('click', () => toggleTimeline());
+$('tlPlay').addEventListener('click', () => setPlaying(!timeline.playing));
+$('tlPrev').addEventListener('click', () => jumpKeyframe(-1));
+$('tlNext').addEventListener('click', () => jumpKeyframe(1));
+$('tlAdd').addEventListener('click', addKeyframe);
+$('tlDel').addEventListener('click', deleteKeyframe);
+$('tlClear').addEventListener('click', () => {
+  if (!timeline.keys.length || !confirm('Hapus semua keyframe patung ini?')) return;
+  timeline.keys = [];
+  setPlaying(false);
+  saveTimeline();
+  updateTimelineUi();
+});
+$('tlFps').addEventListener('change', event => {
+  timeline.fps = Number(event.target.value);
+  saveTimeline();
+  updateTimelineUi();
+});
+$('tlLength').addEventListener('change', event => {
+  const length = Math.max(2, Math.min(7200, Math.round(Number(event.target.value)) || timeline.length));
+  const last = timeline.keys.at(-1)?.frame ?? 0;
+  timeline.length = Math.max(length, last + 1);   // never cut off an existing keyframe
+  event.target.value = String(timeline.length);
+  if (timeline.frame > timeline.length - 1) timeline.frame = timeline.length - 1;
+  saveTimeline();
+  updateTimelineUi();
+});
+// Grabbing the view while playing hands the camera back to the user.
+$('viewports').addEventListener('pointerdown', () => setPlaying(false));
+$('viewports').addEventListener('wheel', () => setPlaying(false), {passive: true});
+window.addEventListener('resize', () => drawRuler());
+
+// ---- video dialog
+function openVideoDialog() {
+  if (timeline.keys.length < 2) return toast('Tambahkan minimal 2 keyframe sebelum render video.');
+  if (!('VideoEncoder' in window)) return toast('Browser ini belum mendukung WebCodecs. Pakai Chrome atau Edge terbaru.');
+  setPlaying(false);
+  // Whole loop by default: frames 0 … length−1, so the video can repeat without a jump.
+  $('vFirst').value = '0';
+  $('vLast').value = String(timeline.length - 1);
+  $('vFirst').max = $('vLast').max = String(timeline.length - 1);
+  const panels = $('vPanels');
+  panels.querySelector('option[value="B"]').disabled = !state.compare;
+  panels.querySelector('option[value="AB"]').disabled = !state.compare;
+  if (!state.compare) panels.value = 'A';
+  $('vProgress').classList.remove('show');
+  $('vStart').disabled = false;
+  $('videoDialog').classList.add('show');
+}
+$('tlRender').addEventListener('click', openVideoDialog);
+$('vCancel').addEventListener('click', () => {
+  if (timeline.exporting) timeline.cancel = true;
+  else $('videoDialog').classList.remove('show');
+});
+$('vStart').addEventListener('click', async () => {
+  const [w, h] = $('vRes').value === 'window'
+    ? viewports.A.size.map(v => v * renderPixelRatio())
+    : $('vRes').value.split('x').map(Number);
+  const options = {
+    width: Math.max(2, Math.round(w / 2) * 2), height: Math.max(2, Math.round(h / 2) * 2),
+    fps: Number($('vFps').value), bitsPerPixel: Number($('vBitrate').value),
+    first: Math.max(0, Math.round(Number($('vFirst').value))),
+    last: Math.min(timeline.length - 1, Math.round(Number($('vLast').value))),
+    panels: $('vPanels').value, hideHelpers: $('vHideHelpers').checked,
+  };
+  if (!(options.last > options.first)) return toast('Frame terakhir harus lebih besar dari frame pertama.');
+  $('vStart').disabled = true;
+  $('vProgress').classList.add('show');
+  try {
+    const blob = await renderVideo(options, (done, total, note) => {
+      $('vBar').style.width = `${Math.round(done / total * 100)}%`;
+      $('vStatus').textContent = note || `Frame ${done} / ${total}`;
+    });
+    if (blob) {
+      const scene = state.scene ? `${state.scene.class_name}_${state.scene.model_id}` : 'viewer';
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `${scene}_${options.panels}_${options.width}x${options.height}_${options.fps}fps_${stamp}.mp4`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+      $('videoDialog').classList.remove('show');
+      toast(`Video tersimpan (${formatSize(blob.size)}).`);
+    } else {
+      $('vStatus').textContent = 'Render dibatalkan.';
+    }
+  } catch (error) {
+    console.error(error);
+    $('vStatus').textContent = `Gagal: ${error.message || error}`;
+  } finally {
+    $('vStart').disabled = false;
+  }
+});
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Render one viewport until Spark has sorted its splats for exactly this camera position.
+async function settleViewport(vp) {
+  vp.renderer.render(vp.scene, camera);
+  if (!vp.visibleObjects().some(object => object instanceof SplatMesh)) return;
+  const position = camera.getWorldPosition(new THREE.Vector3());
+  const spark = vp.spark;
+  for (let i = 0; i < 300; i++) {
+    await sleep(i < 3 ? 0 : 4);
+    vp.renderer.render(vp.scene, camera);
+    if (spark.sortedCenter === undefined) {   // other Spark version: give it a few frames
+      if (i >= 4) return;
+      continue;
+    }
+    if (!spark.sorting && !spark.sortDirty && spark.display === spark.current
+        && spark.sortedCenter.distanceTo(position) <= 1e-3) return;
+  }
+}
+
+async function pickEncoderConfig(width, height, fps, bitrate) {
+  const codecs = ['avc1.640034', 'avc1.640033', 'avc1.640032', 'avc1.64002A', 'avc1.640028',
+    'avc1.4D0034', 'avc1.4D0033', 'avc1.4D0028', 'avc1.42E034', 'avc1.42E028', 'avc1.42E01F'];
+  for (const codec of codecs) {
+    const config = {codec, width, height, bitrate, framerate: fps, avc: {format: 'avc'},
+      latencyMode: 'quality', bitrateMode: 'variable'};
+    try {
+      if ((await VideoEncoder.isConfigSupported(config)).supported) return config;
+    } catch { /* try the next profile */ }
+  }
+  throw new Error(`encoder H.264 tidak mendukung ${width}×${height}; coba resolusi lebih kecil`);
+}
+
+async function renderVideo(options, progress) {
+  const {width, height, fps, first, last} = options;
+  const list = options.panels === 'AB' ? [viewports.A, viewports.B] : [options.panels === 'B' ? viewports.B : viewports.A];
+  if (list.some(vp => !vp)) throw new Error('panel B belum aktif');
+  const bitrate = Math.min(120e6, Math.round(width * height * fps * options.bitsPerPixel));
+  const config = await pickEncoderConfig(width, height, fps, bitrate);
+  const total = Math.floor((last - first) / timeline.fps * fps) + 1;
+  const samples = [];
+  let description = null, failure = null;
+  const encoder = new VideoEncoder({
+    output(chunk, metadata) {
+      const config = metadata?.decoderConfig?.description;
+      if (config) description = config instanceof ArrayBuffer ? new Uint8Array(config.slice(0))
+        : new Uint8Array(config.buffer.slice(config.byteOffset, config.byteOffset + config.byteLength));
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      samples.push({data, key: chunk.type === 'key'});
+    },
+    error(error) { failure = error; },
+  });
+  encoder.configure(config);
+
+  // Take over the viewports: fixed size, no on-screen redraw, helpers optionally hidden.
+  const saved = {pose: currentPose(), aspect: camera.aspect, mode: state.mode};
+  const helpers = list.map(vp => [vp.helpers.visible, vp.worldHelpers.visible]);
+  timeline.exporting = true;
+  timeline.cancel = false;
+  const gizmoWasOn = gizmo.enabled;
+  if (gizmoWasOn) setRotateTool(false);
+  controls.enabled = false;
+  const panelWidth = list.length === 2 ? width / 2 : width;
+  const composite = document.createElement('canvas');
+  composite.width = width;
+  composite.height = height;
+  const context = composite.getContext('2d', {alpha: false});
+  try {
+    for (const vp of list) {
+      vp.renderer.setPixelRatio(1);
+      vp.renderer.setSize(panelWidth, height, false);
+      if (options.hideHelpers) vp.helpers.visible = vp.worldHelpers.visible = false;
+    }
+    camera.aspect = panelWidth / height;
+    camera.updateProjectionMatrix();
+    for (let i = 0; i < total; i++) {
+      if (timeline.cancel) return null;
+      if (failure) throw failure;
+      const frame = first + i * timeline.fps / fps;
+      applyPose(samplePose(frame));
+      for (const vp of list) await settleViewport(vp);
+      // Final draw of every panel and copy, in one task, while the WebGL buffers are intact.
+      list.forEach((vp, n) => {
+        vp.light.position.copy(camera.position);
+        vp.light.target.position.copy(controls.target);
+        vp.renderer.render(vp.scene, camera);
+        context.drawImage(vp.renderer.domElement, n * panelWidth, 0, panelWidth, height);
+      });
+      if (list.length === 2) {
+        context.fillStyle = '#33302e';
+        context.fillRect(panelWidth - 1, 0, 2, height);
+      }
+      const videoFrame = new VideoFrame(composite, {timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps)});
+      encoder.encode(videoFrame, {keyFrame: i % (fps * 2) === 0});
+      videoFrame.close();
+      while (encoder.encodeQueueSize > 3) await sleep(2);
+      timeline.frame = frame;
+      progress(i + 1, total);
+    }
+    progress(total, total, 'Menyelesaikan file MP4…');
+    await encoder.flush();
+    if (failure) throw failure;
+    if (!description) throw new Error('encoder tidak mengirim konfigurasi H.264 (avcC)');
+    return muxMp4({width, height, fps, samples, description});
+  } finally {
+    if (encoder.state !== 'closed') encoder.close();
+    timeline.exporting = false;
+    controls.enabled = true;
+    list.forEach((vp, n) => {
+      [vp.helpers.visible, vp.worldHelpers.visible] = helpers[n];
+      vp.renderer.setPixelRatio(renderPixelRatio());
+      vp.size = [0, 0];   // the render loop restores the on-screen size
+    });
+    // The projection must be rebuilt too: the render loop only does that when the aspect value
+    // changes, and restoring the old value alone left the export's aspect in the matrix (stretched view).
+    camera.aspect = saved.aspect;
+    camera.updateProjectionMatrix();
+    applyPose(saved.pose);
+    if (gizmoWasOn) setRotateTool(true);
+    if (saved.mode === 'fly') setMode('fly', false);
+    updateTimelineUi();
+    invalidate(2000);
+  }
+}
+
+// Minimal MP4 (ISO BMFF) writer for one H.264 track: ftyp, mdat with every sample, then moov.
+function muxMp4({width, height, fps, samples, description}) {
+  const timescale = 90000, delta = timescale / fps, count = samples.length;
+  const u8 = n => [n & 255], u16 = n => [(n >>> 8) & 255, n & 255];
+  const u32 = n => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const text = s => [...s].map(c => c.charCodeAt(0));
+  const zeros = n => new Array(n).fill(0);
+  const flat = parts => {
+    const arrays = parts.map(p => p instanceof Uint8Array ? p : Uint8Array.from(p));
+    const out = new Uint8Array(arrays.reduce((sum, a) => sum + a.length, 0));
+    let offset = 0;
+    for (const a of arrays) { out.set(a, offset); offset += a.length; }
+    return out;
+  };
+  const box = (type, ...parts) => {
+    const body = flat(parts);
+    return flat([u32(body.length + 8), text(type), body]);
+  };
+  const full = (type, version, flags, ...parts) => box(type, [version, (flags >>> 16) & 255, (flags >>> 8) & 255, flags & 255], ...parts);
+  const matrix = [...u32(0x00010000), ...u32(0), ...u32(0), ...u32(0), ...u32(0x00010000), ...u32(0), ...u32(0), ...u32(0), ...u32(0x40000000)];
+  const durationMs = Math.round(count * 1000 / fps);
+
+  const ftyp = box('ftyp', text('isom'), u32(512), text('isom'), text('iso2'), text('avc1'), text('mp41'));
+  const dataSize = samples.reduce((sum, s) => sum + s.data.length, 0);
+  const mdatHeader = flat([u32(dataSize + 8), text('mdat')]);
+  const chunkOffset = ftyp.length + mdatHeader.length;
+
+  const sizes = new Uint8Array(count * 4);
+  const sizeView = new DataView(sizes.buffer);
+  samples.forEach((s, i) => sizeView.setUint32(i * 4, s.data.length));
+  const syncs = samples.map((s, i) => s.key ? i + 1 : 0).filter(Boolean);
+  const avc1 = box('avc1', zeros(6), u16(1), zeros(16), u16(width), u16(height), u32(0x00480000), u32(0x00480000),
+    u32(0), u16(1), zeros(32), u16(0x18), u16(0xffff), box('avcC', description));
+  const stbl = box('stbl',
+    full('stsd', 0, 0, u32(1), avc1),
+    full('stts', 0, 0, u32(1), u32(count), u32(delta)),
+    full('stss', 0, 0, u32(syncs.length), syncs.flatMap(u32)),
+    full('stsc', 0, 0, u32(1), u32(1), u32(count), u32(1)),
+    full('stsz', 0, 0, u32(0), u32(count), sizes),
+    full('stco', 0, 0, u32(1), u32(chunkOffset)));
+  const minf = box('minf', full('vmhd', 0, 1, zeros(8)),
+    box('dinf', full('dref', 0, 0, u32(1), full('url ', 0, 1))), stbl);
+  const mdia = box('mdia',
+    full('mdhd', 0, 0, u32(0), u32(0), u32(timescale), u32(count * delta), u16(0x55c4), u16(0)),
+    full('hdlr', 0, 0, u32(0), text('vide'), zeros(12), text('VideoHandler'), u8(0)),
+    minf);
+  const tkhd = full('tkhd', 0, 3, u32(0), u32(0), u32(1), u32(0), u32(durationMs), zeros(8), u16(0), u16(0),
+    u16(0), u16(0), matrix, u32(width * 65536), u32(height * 65536));
+  const mvhd = full('mvhd', 0, 0, u32(0), u32(0), u32(1000), u32(durationMs), u32(0x00010000), u16(0x0100),
+    zeros(10), matrix, zeros(24), u32(2));
+  const moov = box('moov', mvhd, box('trak', tkhd, mdia));
+  return new Blob([ftyp, mdatHeader, ...samples.map(s => s.data), moov], {type: 'video/mp4'});
+}
+
 // ---------------------------------------------------------------- render loop
 let last = performance.now(), fps = 0, statsTimer = 0;
 
@@ -1672,6 +2488,9 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
+  if (timeline.exporting) return;   // renderVideo drives the renderers itself
+  timelineTick(dt);
+  navTick(now);
   handleMovement(dt);
   if (controls.update()) invalidate();
   const list = activeViewports();
@@ -1683,7 +2502,7 @@ function frame(now) {
     camera.updateProjectionMatrix();
     resized = true;
   }
-  if (!(resized || keys.size || screenshotRequested || now < renderUntil || loading())) {
+  if (!(resized || keys.size || screenshotRequested || timeline.playing || now < renderUntil || loading())) {
     fps = 0;
     updateStats(now);
     return;
@@ -1699,6 +2518,7 @@ function frame(now) {
     screenshotRequested = false;
     captureScreenshot();
   }
+  drawNavGizmo();
   updateStats(now);
 }
 

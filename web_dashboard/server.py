@@ -26,7 +26,7 @@ from pipeline_tools.object_region import read_region, save_region, object_argume
 from pipeline_tools.object_mesh import object_status
 from pipeline_tools.external_methods import METHODS as EXTERNAL_METHODS, trained, visual_metrics, output_base
 from web_dashboard.metrics_export import build_excel
-from web_dashboard.viewer_assets import viewer_assets, viewer_scenes
+from web_dashboard.viewer_assets import viewer_assets, viewer_scenes, surfel_file, surfel_stream
 from web_dashboard.geometry_status import stored_geometry_results, geometry_status
 from pipeline_tools.scaffold_settings import scaffold_settings, scaffold_arguments
 from pipeline_tools.run_settings import (resolution_settings, colmap_settings, colmap_arguments,
@@ -551,6 +551,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self.send_file(file, "text/javascript; charset=utf-8" if file.suffix == ".js" else None)
             elif path == "/api/viewer/scenes":
                 self.send_json(viewer_scenes(self.root))
+            elif path.startswith("/api/viewer/surfel/"):
+                try:
+                    file = surfel_file(path[len("/api/viewer/surfel/"):], self.root)
+                except FileNotFoundError:
+                    self.send_error(404)
+                else:
+                    self.send_surfel(file)
             elif path.startswith("/api/viewer/assets/"):
                 parts = path.strip("/").split("/")
                 if len(parts) != 5:
@@ -752,6 +759,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not chunk:
                     break
                 self.wfile.write(chunk)
+
+    def send_surfel(self, path):
+        """2DGS Gaussians with a thin third scale added on the fly (see viewer_assets.surfel_stream)."""
+        mtime = path.stat().st_mtime
+        modified = formatdate(int(mtime), usegmt=True)
+        if self.not_modified(mtime):
+            self.send_response(304)
+            self.send_header("Last-Modified", modified)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
+        length, chunks = surfel_stream(path)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Last-Modified", modified)
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        for chunk in chunks:
+            self.wfile.write(chunk)
 
     def not_modified(self, mtime):
         since = self.headers.get("If-Modified-Since")

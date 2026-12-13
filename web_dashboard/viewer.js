@@ -11,7 +11,7 @@ const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const Y_UP = new THREE.Vector3(0, 1, 0);
 
-const settings = {sh: 3, opacity: 1, meshMode: 'color', doubleSide: true, wireOverlay: false, pointSize: 2,
+const settings = {sh: 3, opacity: 1, meshMode: 'solid', doubleSide: true, wireOverlay: false, pointSize: 2,
   bg: '#0d0c0c', fov: 60, grid: true, axes: false, cams: false, flipUp: false};
 const state = {
   scene: null, assets: [], localAssets: [], cameras: [], up: [0, -1, 0],
@@ -57,12 +57,44 @@ function renderPixelRatio() {
 }
 
 // ---------------------------------------------------------------- shared materials
+// Blender-like "Solid" look: a grey studio matcap. It needs no scene lights and costs one texture
+// lookup per pixel, so it stays smooth on million-face meshes.
+function studioMatcap() {
+  const size = 256, canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const context = canvas.getContext('2d');
+  const image = context.createImageData(size, size);
+  const key = new THREE.Vector3(-0.45, 0.6, 0.66).normalize(), fill = new THREE.Vector3(0.6, -0.2, 0.77).normalize();
+  const n = new THREE.Vector3(), half = new THREE.Vector3();
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const nx = (x + 0.5) / size * 2 - 1, ny = 1 - (y + 0.5) / size * 2, r2 = nx * nx + ny * ny;
+      n.set(nx, ny, Math.sqrt(Math.max(0, 1 - r2))).normalize();
+      half.copy(key).add(new THREE.Vector3(0, 0, 1)).normalize();
+      // Display-space grey like Blender's Solid view: ~0.65 facing the light, ~0.25 in shadow.
+      const diffuse = 0.2 + 0.52 * Math.max(0, n.dot(key)) + 0.1 * Math.max(0, n.dot(fill));
+      const rim = 0.05 * Math.pow(1 - n.z, 3);
+      const spec = 0.06 * Math.pow(Math.max(0, n.dot(half)), 40);
+      const value = Math.min(1, diffuse + rim + spec);
+      const i = (y * size + x) * 4;
+      image.data[i] = image.data[i + 1] = image.data[i + 2] = Math.round(255 * value);
+      image.data[i + 3] = 255;
+    }
+  }
+  context.putImageData(image, 0, 0);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+const surfaceOffset = {polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1};
 const shared = {
-  shaded: new THREE.MeshStandardMaterial({color: 0xd2cbc3, roughness: 0.85, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1}),
-  wire: new THREE.MeshBasicMaterial({color: 0x7fc4ea, wireframe: true}),
-  normal: new THREE.MeshNormalMaterial({polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1}),
-  overlay: new THREE.MeshBasicMaterial({color: 0x111111, wireframe: true, transparent: true, opacity: 0.35}),
-  untextured: new THREE.MeshStandardMaterial({color: 0xbdb6ae, roughness: 0.9, metalness: 0, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1}),
+  solid: new THREE.MeshMatcapMaterial({matcap: studioMatcap(), ...surfaceOffset}),
+  // Wireframe mode: the surface only writes depth, so edges behind it stay hidden (no white blob).
+  depthOnly: new THREE.MeshBasicMaterial({colorWrite: false, ...surfaceOffset}),
+  wireLines: new THREE.LineBasicMaterial({color: 0xc8d0d6}),
+  overlayLines: new THREE.LineBasicMaterial({color: 0x111111, transparent: true, opacity: 0.35}),
+  untextured: new THREE.MeshStandardMaterial({color: 0xbdb6ae, roughness: 0.9, metalness: 0, ...surfaceOffset}),
 };
 
 // ---------------------------------------------------------------- viewport
@@ -108,11 +140,23 @@ class Viewport {
       if (item?.object) item.object.visible = true;
       else if (!item) this.load(asset);
     } else {
+      // Free it straight away (GPU + RAM) instead of only hiding it: keeping every asset that was
+      // ever switched on is what filled the tab's memory and crashed it ("Aw, Snap!").
       this.wanted.delete(asset.id);
-      const item = this.items.get(asset.id);
-      if (item?.object) item.object.visible = false;
+      this.unload(asset.id);
     }
+    invalidate();
     refreshAssetUi();
+  }
+
+  unload(id) {
+    const item = this.items.get(id);
+    if (!item) return;
+    this.items.delete(id);   // a load still running sees this and disposes its result
+    if (item.object) {
+      this.world.remove(item.object);
+      disposeObject(item.object);
+    }
   }
 
   load(asset) {
@@ -131,6 +175,7 @@ class Viewport {
       applySettings(object);
       this.world.add(object);
       onFirstObject(this, object);
+      invalidate(2500);
     }).catch(error => {
       console.error(error);
       if (this.items.get(asset.id) === item) this.items.delete(asset.id);
@@ -221,10 +266,70 @@ const readSource = (asset, onProgress) => asset.file
 
 const nextFrame = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
 
+const PLY_SIZES = {char: 1, int8: 1, uchar: 1, uint8: 1, short: 2, int16: 2, ushort: 2, uint16: 2,
+  int: 4, int32: 4, uint: 4, uint32: 4, float: 4, float32: 4, double: 8, float64: 8};
+
+// Rewrites a binary 2DGS PLY with an extra float scale_2 per vertex: log(1% of the smaller scale),
+// so each flat surfel is drawn as a very thin 3D Gaussian.
+function addSurfelThickness(buffer) {
+  const src = new Uint8Array(buffer);
+  const head = new TextDecoder('ascii').decode(src.subarray(0, Math.min(src.length, 65536)));
+  const marker = head.indexOf('end_header');
+  if (marker < 0) throw new Error('header PLY tidak valid');
+  const headerEnd = head.indexOf('\n', marker) + 1;
+  const lines = head.slice(0, headerEnd).split('\n').map(line => line.replace(/\r$/, ''));
+  if (!lines.some(line => line.trim() === 'format binary_little_endian 1.0')) {
+    throw new Error('PLY 2DGS harus binary little-endian');
+  }
+  let current = null, first = null, count = 0, stride = 0, lastProp = -1;
+  const offsets = {};
+  lines.forEach((line, index) => {
+    const parts = line.trim().split(/\s+/);
+    if (parts[0] === 'element') {
+      current = parts[1];
+      if (first === null) first = current;
+      if (current === 'vertex') count = Number(parts[2]);
+    } else if (parts[0] === 'property' && current === 'vertex') {
+      const size = PLY_SIZES[parts[1]];
+      if (!size) throw new Error(`tipe properti PLY tidak didukung: ${line}`);
+      offsets[parts[2]] = {offset: stride, type: parts[1]};
+      stride += size;
+      lastProp = index;
+    }
+  });
+  if (first !== 'vertex' || !offsets.scale_0 || !offsets.scale_1
+      || PLY_SIZES[offsets.scale_0.type] !== 4 || !offsets.scale_0.type.startsWith('float')) {
+    throw new Error('struktur PLY 2DGS tidak dikenali');
+  }
+  lines.splice(lastProp + 1, 0, 'property float scale_2');
+  const header = new TextEncoder().encode(lines.join('\n'));
+  const outStride = stride + 4;
+  const out = new Uint8Array(header.length + count * outStride + Math.max(0, src.length - headerEnd - count * stride));
+  out.set(header, 0);
+  const input = new DataView(buffer, headerEnd);
+  const output = new DataView(out.buffer, header.length);
+  const s0 = offsets.scale_0.offset, s1 = offsets.scale_1.offset, thin = Math.log(0.01);
+  for (let i = 0; i < count; i++) {
+    out.set(src.subarray(headerEnd + i * stride, headerEnd + (i + 1) * stride), header.length + i * outStride);
+    const smaller = Math.min(input.getFloat32(i * stride + s0, true), input.getFloat32(i * stride + s1, true));
+    output.setFloat32(i * outStride + stride, smaller + thin, true);
+  }
+  out.set(src.subarray(headerEnd + count * stride), header.length + count * outStride);
+  return out.buffer;
+}
+
 async function loadObject(asset, onProgress) {
   if (asset.kind === 'gaussian') {
     const options = {raycastable: true, extSplats: true};  // full precision: no colour/position flicker when rotating
-    if (asset.file) {
+    if (asset.file && asset.surfel) {
+      // Local 2DGS surfel PLY: Spark needs scale_2, so it is added here. Server files already
+      // arrive with it from /api/viewer/surfel/, without a second copy in browser memory.
+      const bytes = await readSource(asset, onProgress);
+      onProgress(-1, 0);
+      await nextFrame();
+      options.fileBytes = addSurfelThickness(bytes);
+      options.fileName = 'surfel.ply';
+    } else if (asset.file) {
       options.fileBytes = await readSource(asset, onProgress);
       options.fileName = asset.file.name;
       onProgress(-1, 0);
@@ -241,13 +346,220 @@ async function loadObject(asset, onProgress) {
   onProgress(-1, 0);
   await nextFrame();   // let the "memproses" state paint before a long synchronous parse
   if (asset.format === 'obj') return buildObj(asset, buffer);
-  const geometry = new PLYLoader().parse(buffer);
+  const parsed = await parsePlyInWorker(buffer);   // buffer is moved to the worker, not copied
+  const geometry = parsed.fallback ? new PLYLoader().parse(parsed.buffer) : plyGeometry(parsed);
   return asset.kind === 'points' || !geometry.index ? buildPoints(geometry, asset.kind) : buildMesh(geometry);
+}
+
+// ---------------------------------------------------------------- PLY parsing off the main thread
+// Three's PLYLoader fills plain JS arrays on the main thread: a multi-million-face mesh freezes the
+// page and can crash the tab. This worker reads binary PLY straight into typed arrays (positions,
+// normals, linear colours, 32-bit index) and hands them back without copying. ASCII PLY, rare
+// here, goes back to PLYLoader.
+function plyWorkerSource() {
+  const SIZES = {char: 1, int8: 1, uchar: 1, uint8: 1, short: 2, int16: 2, ushort: 2, uint16: 2,
+    int: 4, int32: 4, uint: 4, uint32: 4, float: 4, float32: 4, double: 8, float64: 8};
+  const READERS = {char: 'getInt8', int8: 'getInt8', uchar: 'getUint8', uint8: 'getUint8', short: 'getInt16',
+    int16: 'getInt16', ushort: 'getUint16', uint16: 'getUint16', int: 'getInt32', int32: 'getInt32',
+    uint: 'getUint32', uint32: 'getUint32', float: 'getFloat32', float32: 'getFloat32',
+    double: 'getFloat64', float64: 'getFloat64'};
+  const SRGB = new Float32Array(256).map((_, i) => {
+    const c = i / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+
+  function header(buffer) {
+    const head = new TextDecoder('ascii').decode(new Uint8Array(buffer, 0, Math.min(buffer.byteLength, 65536)));
+    const marker = head.indexOf('end_header');
+    if (!head.startsWith('ply') || marker < 0) throw new Error('header PLY tidak valid');
+    const start = head.indexOf('\n', marker) + 1;
+    let format = null;
+    const elements = [];
+    for (const line of head.slice(0, marker).split('\n')) {
+      const parts = line.trim().split(/\s+/);
+      if (parts[0] === 'format') format = parts[1];
+      else if (parts[0] === 'element') elements.push({name: parts[1], count: Number(parts[2]), props: []});
+      else if (parts[0] === 'property' && elements.length) {
+        const props = elements[elements.length - 1].props;
+        if (parts[1] === 'list') props.push({list: true, countType: parts[2], type: parts[3], name: parts[4]});
+        else props.push({list: false, type: parts[1], name: parts[2]});
+      }
+    }
+    return {format, elements, start};
+  }
+
+  function parse(buffer) {
+    const {format, elements, start} = header(buffer);
+    if (format !== 'binary_little_endian' && format !== 'binary_big_endian') return null;
+    const little = format === 'binary_little_endian';
+    const view = new DataView(buffer);
+    let offset = start;
+    let positions = null, normals = null, colors = null, index = null, vertexCount = 0, faceCount = 0;
+    for (const element of elements) {
+      const scalarOnly = element.props.every(p => !p.list);
+      if (element.name === 'vertex') {
+        if (!scalarOnly) throw new Error('properti list pada vertex tidak didukung');
+        const n = vertexCount = element.count;
+        let stride = 0;
+        const at = {};
+        for (const p of element.props) {
+          if (!SIZES[p.type]) throw new Error(`tipe PLY tidak didukung: ${p.type}`);
+          at[p.name] = {offset: stride, read: READERS[p.type], type: p.type};
+          stride += SIZES[p.type];
+        }
+        if (!at.x || !at.y || !at.z) throw new Error('vertex tanpa x/y/z');
+        positions = new Float32Array(n * 3);
+        const read = (p, base) => view[p.read](base + p.offset, little);
+        for (let i = 0, base = offset; i < n; i++, base += stride) {
+          positions[i * 3] = read(at.x, base);
+          positions[i * 3 + 1] = read(at.y, base);
+          positions[i * 3 + 2] = read(at.z, base);
+        }
+        if (at.nx && at.ny && at.nz) {
+          normals = new Float32Array(n * 3);
+          for (let i = 0, base = offset; i < n; i++, base += stride) {
+            normals[i * 3] = read(at.nx, base);
+            normals[i * 3 + 1] = read(at.ny, base);
+            normals[i * 3 + 2] = read(at.nz, base);
+          }
+        }
+        const red = at.red || at.r, green = at.green || at.g, blue = at.blue || at.b;
+        if (red && green && blue) {
+          colors = new Float32Array(n * 3);
+          const bytes = red.type === 'uchar' || red.type === 'uint8';
+          for (let i = 0, base = offset; i < n; i++, base += stride) {
+            const values = [read(red, base), read(green, base), read(blue, base)];
+            for (let k = 0; k < 3; k++) {
+              const v = values[k];
+              colors[i * 3 + k] = bytes ? SRGB[v] : (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
+            }
+          }
+        }
+        offset += n * stride;
+      } else if (element.name === 'face') {
+        faceCount = element.count;
+        let capacity = faceCount * 3, used = 0;
+        index = new Uint32Array(capacity);
+        for (let f = 0; f < faceCount; f++) {
+          for (const p of element.props) {
+            if (!p.list) {
+              offset += SIZES[p.type];
+              continue;
+            }
+            const count = view[READERS[p.countType]](offset, little);
+            offset += SIZES[p.countType];
+            const size = SIZES[p.type], reader = READERS[p.type];
+            if (p.name !== 'vertex_indices' && p.name !== 'vertex_index') {
+              offset += count * size;
+              continue;
+            }
+            const first = view[reader](offset, little);
+            for (let k = 1; k + 1 < count; k++) {   // triangle fan: quads and polygons too
+              if (used + 3 > capacity) {
+                capacity = Math.ceil(capacity * 1.5) + 3;
+                const grown = new Uint32Array(capacity);
+                grown.set(index);
+                index = grown;
+              }
+              index[used++] = first;
+              index[used++] = view[reader](offset + k * size, little);
+              index[used++] = view[reader](offset + (k + 1) * size, little);
+            }
+            offset += count * size;
+          }
+        }
+        if (used !== index.length) index = index.slice(0, used);
+      } else {
+        // Skip any other element (edges, materials...).
+        for (let i = 0; i < element.count; i++) {
+          for (const p of element.props) {
+            if (p.list) {
+              const count = view[READERS[p.countType]](offset, little);
+              offset += SIZES[p.countType] + count * SIZES[p.type];
+            } else offset += SIZES[p.type];
+          }
+        }
+      }
+    }
+    if (!positions) throw new Error('PLY tanpa vertex');
+    if (index && !normals) normals = vertexNormals(positions, index);
+    return {positions, normals, colors, index, vertexCount, faceCount: index ? index.length / 3 : 0};
+  }
+
+  // Area-weighted vertex normals, the same result as BufferGeometry.computeVertexNormals.
+  function vertexNormals(positions, index) {
+    const normals = new Float32Array(positions.length);
+    for (let i = 0; i < index.length; i += 3) {
+      const a = index[i] * 3, b = index[i + 1] * 3, c = index[i + 2] * 3;
+      const ux = positions[b] - positions[a], uy = positions[b + 1] - positions[a + 1], uz = positions[b + 2] - positions[a + 2];
+      const vx = positions[c] - positions[a], vy = positions[c + 1] - positions[a + 1], vz = positions[c + 2] - positions[a + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      for (const v of [a, b, c]) {
+        normals[v] += nx;
+        normals[v + 1] += ny;
+        normals[v + 2] += nz;
+      }
+    }
+    for (let i = 0; i < normals.length; i += 3) {
+      const length = Math.hypot(normals[i], normals[i + 1], normals[i + 2]) || 1;
+      normals[i] /= length;
+      normals[i + 1] /= length;
+      normals[i + 2] /= length;
+    }
+    return normals;
+  }
+
+  self.onmessage = event => {
+    const buffer = event.data;
+    try {
+      const result = parse(buffer);
+      if (!result) {
+        self.postMessage({fallback: true, buffer}, [buffer]);
+        return;
+      }
+      const transfer = [result.positions, result.normals, result.colors, result.index]
+        .filter(Boolean).map(array => array.buffer);
+      self.postMessage(result, transfer);
+    } catch (error) {
+      self.postMessage({error: String(error.message || error)});
+    }
+  };
+}
+
+let plyWorkerUrl = null;
+function parsePlyInWorker(buffer) {
+  plyWorkerUrl ??= URL.createObjectURL(new Blob([`(${plyWorkerSource.toString()})();`], {type: 'text/javascript'}));
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(plyWorkerUrl);   // one worker per file, closed when done: no memory left behind
+    worker.onmessage = event => {
+      worker.terminate();
+      if (event.data.error) reject(new Error(event.data.error));
+      else resolve(event.data);
+    };
+    worker.onerror = event => {
+      worker.terminate();
+      reject(new Error(event.message || 'worker PLY gagal'));
+    };
+    worker.postMessage(buffer, [buffer]);
+  });
+}
+
+function plyGeometry(parsed) {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(parsed.positions, 3));
+  if (parsed.normals) geometry.setAttribute('normal', new THREE.BufferAttribute(parsed.normals, 3));
+  if (parsed.colors) {
+    geometry.setAttribute('color', new THREE.BufferAttribute(parsed.colors, 3));
+    geometry.userData.linearColors = true;
+  }
+  if (parsed.index) geometry.setIndex(new THREE.BufferAttribute(parsed.index, 1));
+  return geometry;
 }
 
 function linearizeColors(geometry) {
   const color = geometry.getAttribute('color');
   if (!color) return false;
+  if (geometry.userData.linearColors) return true;   // already converted in the PLY worker
   const array = color.array;
   for (let i = 0; i < array.length; i++) {
     const c = array[i];
@@ -261,10 +573,11 @@ function buildMesh(geometry) {
   const hasColor = linearizeColors(geometry);
   if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
   geometry.computeBoundingSphere();
+  // Material Preview: the mesh's own colours, lit by the scene lights.
   const colorMaterial = hasColor
-    ? new THREE.MeshBasicMaterial({vertexColors: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1})
+    ? new THREE.MeshStandardMaterial({vertexColors: true, roughness: 0.9, metalness: 0, ...surfaceOffset})
     : shared.untextured;
-  const mesh = new THREE.Mesh(geometry, colorMaterial);
+  const mesh = new THREE.Mesh(geometry, shared.solid);
   mesh.userData.colorMaterial = colorMaterial;
   const group = new THREE.Group();
   group.add(mesh);
@@ -296,11 +609,14 @@ async function buildObj(asset, buffer) {
     const geometry = child.geometry;
     triangles += (geometry.index ? geometry.index.count : geometry.getAttribute('position').count) / 3;
     if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
-    // Baked SuGaR textures already contain the lighting, so show them unlit.
-    const toBasic = material => material.map
-      ? new THREE.MeshBasicMaterial({map: material.map, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1})
+    // Material Preview: the baked texture, lit by the scene lights.
+    const toPreview = material => material.map
+      ? new THREE.MeshStandardMaterial({map: material.map, roughness: 0.9, metalness: 0, ...surfaceOffset})
       : shared.untextured;
-    child.userData.colorMaterial = Array.isArray(child.material) ? child.material.map(toBasic) : toBasic(child.material);
+    const loaded = child.material;
+    child.userData.colorMaterial = Array.isArray(loaded) ? loaded.map(toPreview) : toPreview(loaded);
+    for (const material of [loaded].flat()) material.dispose?.();   // MTL materials are replaced (maps kept)
+    child.material = shared.solid;
   });
   group.userData = {kind: 'mesh', triangles};
   return group;
@@ -314,7 +630,7 @@ function disposeObject(object) {
   }
   const sharedMaterials = new Set(Object.values(shared));
   object.traverse(child => {
-    child.geometry?.dispose();
+    child.geometry?.dispose();   // edge geometry shares the position buffer: disposing both is safe
     const materials = [child.material, child.userData?.colorMaterial].flat().filter(Boolean);
     for (const material of materials) {
       if (sharedMaterials.has(material)) continue;
@@ -335,30 +651,53 @@ function applySettings(object) {
     return;
   }
   const side = settings.doubleSide ? THREE.DoubleSide : THREE.FrontSide;
+  const mode = settings.meshMode;
+  const meshes = [];
   object.traverse(child => {
-    if (child.isPoints) {
-      child.material.size = settings.pointSize;
-      return;
-    }
-    if (!child.isMesh || child.userData.isOverlay) return;
-    const mode = settings.meshMode;
-    child.material = mode === 'shaded' ? shared.shaded : mode === 'wire' ? shared.wire
-      : mode === 'normal' ? shared.normal : child.userData.colorMaterial;
+    if (child.isPoints) child.material.size = settings.pointSize;
+    else if (child.isMesh) meshes.push(child);
+  });
+  for (const child of meshes) {
+    child.material = mode === 'wire' ? shared.depthOnly : mode === 'material' ? child.userData.colorMaterial : shared.solid;
     for (const material of [child.material].flat()) {
       if (material.side !== side) {
         material.side = side;
         material.needsUpdate = true;
       }
     }
-    let overlay = child.children.find(c => c.userData.isOverlay);
-    if (settings.wireOverlay && mode !== 'wire' && !overlay) {
-      overlay = new THREE.Mesh(child.geometry, shared.overlay);
-      overlay.userData.isOverlay = true;
-      overlay.raycast = () => {};
-      child.add(overlay);
+    // Edges: the whole picture in Wireframe, an optional overlay in Solid / Material Preview.
+    const showLines = mode === 'wire' || settings.wireOverlay;
+    let lines = child.userData.lines;
+    if (showLines && !lines) {
+      lines = child.userData.lines = new THREE.LineSegments(edgeGeometry(child.geometry), shared.wireLines);
+      lines.raycast = () => {};
+      child.add(lines);
     }
-    if (overlay) overlay.visible = settings.wireOverlay && mode !== 'wire';
-  });
+    if (lines) {
+      lines.visible = showLines;
+      lines.material = mode === 'wire' ? shared.wireLines : shared.overlayLines;
+    }
+  }
+}
+
+// Line segments along every triangle edge, sharing the mesh's vertex buffer: a typed index built
+// once, instead of Three's built-in wireframe that fills a plain JS array (slow on big meshes).
+function edgeGeometry(geometry) {
+  const position = geometry.getAttribute('position');
+  const triangles = geometry.index ? geometry.index.array : null;
+  const count = triangles ? triangles.length : position.count;
+  const edges = new Uint32Array(count * 2);
+  for (let i = 0, j = 0; i + 2 < count; i += 3) {
+    const a = triangles ? triangles[i] : i, b = triangles ? triangles[i + 1] : i + 1, c = triangles ? triangles[i + 2] : i + 2;
+    edges[j++] = a; edges[j++] = b;
+    edges[j++] = b; edges[j++] = c;
+    edges[j++] = c; edges[j++] = a;
+  }
+  const lines = new THREE.BufferGeometry();
+  lines.setAttribute('position', position);
+  lines.setIndex(new THREE.BufferAttribute(edges, 1));
+  lines.boundingSphere = geometry.boundingSphere;
+  return lines;
 }
 
 function applySettingsAll() {
@@ -694,6 +1033,7 @@ async function setCompare(on) {
 const kindLabel = {gaussian: 'Gaussian', mesh: 'Mesh', points: 'Point cloud'};
 
 function prettyName(asset) {
+  if (asset.label) return asset.label;
   const name = asset.name || '';
   let match;
   if ((match = name.match(/iteration_(\d+)\/point_cloud\.ply$/))) return `Gaussian iterasi ${Number(match[1]).toLocaleString('id-ID')}`;
@@ -976,7 +1316,7 @@ async function addLocalFiles(files) {
       toast(`Format tidak didukung: ${file.name}`);
       continue;
     }
-    let kind = format === 'obj' ? 'mesh' : 'gaussian', count = null, faces = null;
+    let kind = format === 'obj' ? 'mesh' : 'gaussian', count = null, faces = null, surfel = false;
     if (format === 'ply') {
       const header = await readPlyHeader(file);
       if (!header) {
@@ -984,8 +1324,9 @@ async function addLocalFiles(files) {
         continue;
       }
       ({kind, count, faces} = header);
+      surfel = Boolean(header.surfel);
     }
-    const asset = {id: `local:${++localCounter}`, local: true, file, name: file.name, format, kind, count, faces,
+    const asset = {id: `local:${++localCounter}`, local: true, file, name: file.name, format, kind, count, faces, surfel,
       size: file.size, primary: false, method: 'Lokal'};
     state.localAssets.push(asset);
     added.push(asset);
@@ -1013,7 +1354,8 @@ async function readPlyHeader(file) {
   const vertex = elements.vertex || {count: 0, props: []};
   const props = new Set(vertex.props);
   if (elements.chunk || (props.has('opacity') && (props.has('scale_0') || props.has('f_dc_0')))) {
-    return {kind: 'gaussian', count: vertex.count, faces: null};
+    return {kind: 'gaussian', count: vertex.count, faces: null,
+      surfel: props.has('scale_0') && props.has('scale_1') && !props.has('scale_2')};
   }
   const faces = elements.face?.count || 0;
   return {kind: faces ? 'mesh' : 'points', count: vertex.count, faces};
@@ -1064,7 +1406,7 @@ window.addEventListener('keydown', event => {
     f: focusContent, r: goHome, h: () => $('help').classList.toggle('show'), '?': () => $('help').classList.toggle('show'),
     c: () => setCompare(!state.compare), p: () => { screenshotRequested = true; },
     '[': () => goToCamera(state.camIndex - 1), ']': () => goToCamera(state.camIndex + 1),
-    1: () => setMeshMode('color'), 2: () => setMeshMode('shaded'), 3: () => setMeshMode('wire'), 4: () => setMeshMode('normal'),
+    1: () => setMeshMode('wire'), 2: () => setMeshMode('solid'), 3: () => setMeshMode('material'),
     escape: () => { $('help').classList.remove('show'); toggleSettings(false); },
     t: () => toggleSettings(),
   };
@@ -1127,13 +1469,15 @@ $('viewports').addEventListener('dblclick', event => {
 // ---------------------------------------------------------------- settings panel
 function setMeshMode(mode) {
   settings.meshMode = mode;
-  for (const button of $('meshMode').querySelectorAll('button')) button.classList.toggle('on', button.dataset.v === mode);
+  for (const button of document.querySelectorAll('.mesh-mode button')) button.classList.toggle('on', button.dataset.v === mode);
   applySettingsAll();
 }
-$('meshMode').addEventListener('click', event => {
-  const button = event.target.closest('button');
-  if (button) setMeshMode(button.dataset.v);
-});
+for (const id of ['meshMode', 'meshModeBar']) {
+  $(id).addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (button) setMeshMode(button.dataset.v);
+  });
+}
 $('shRange').addEventListener('input', event => {
   settings.sh = Number(event.target.value);
   $('shOut').textContent = settings.sh;
@@ -1279,6 +1623,21 @@ function captureScreenshot() {
 
 // ---------------------------------------------------------------- render loop
 let last = performance.now(), fps = 0, statsTimer = 0;
+
+// Render only while something changes (camera, input, loading) plus a short tail so Spark can
+// finish sorting the splats. An idle viewer then leaves the GPU alone instead of redrawing
+// millions of splats 60 times a second.
+let renderUntil = performance.now() + 2000;
+function invalidate(ms = 1200) {
+  renderUntil = Math.max(renderUntil, performance.now() + ms);
+}
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'keyup', 'input', 'change', 'click', 'resize', 'fullscreenchange']) {
+  window.addEventListener(type, event => {
+    if (type !== 'pointermove' || event.buttons) invalidate();
+  }, {capture: true, passive: true});
+}
+controls.addEventListener('change', () => invalidate());
+const loading = () => [viewports.A, viewports.B].some(vp => vp && [...vp.items.values()].some(item => item.status === 'loading'));
 function updateStats(now) {
   if (now - statsTimer < 400) return;
   statsTimer = now;
@@ -1295,7 +1654,7 @@ function updateStats(now) {
     if (points) parts.push(`<b>${formatCount(points)}</b> titik`);
     return (state.compare ? `${vp.key}: ` : '') + (parts.join(' · ') || '—');
   });
-  $('stats').innerHTML = `<b>${Math.round(fps)}</b> fps<br>${rows.join('<br>')}`;
+  $('stats').innerHTML = `${fps ? `<b>${Math.round(fps)}</b> fps` : 'diam (hemat GPU)'}<br>${rows.join('<br>')}`;
 }
 
 function updateClipping() {
@@ -1313,17 +1672,24 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  fps = fps ? fps * 0.92 + (1 / Math.max(dt, 1e-3)) * 0.08 : 60;
   handleMovement(dt);
-  controls.update();
-  updateClipping();
+  if (controls.update()) invalidate();
   const list = activeViewports();
   const [width, height] = list[0].resize();
+  let resized = false;
   for (const vp of list.slice(1)) vp.resize();
   if (width && height && Math.abs(camera.aspect - width / height) > 1e-4) {
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    resized = true;
   }
+  if (!(resized || keys.size || screenshotRequested || now < renderUntil || loading())) {
+    fps = 0;
+    updateStats(now);
+    return;
+  }
+  fps = fps ? fps * 0.92 + (1 / Math.max(dt, 1e-3)) * 0.08 : 60;
+  updateClipping();
   for (const vp of list) {
     vp.light.position.copy(camera.position);
     vp.light.target.position.copy(controls.target);

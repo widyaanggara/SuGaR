@@ -124,6 +124,8 @@
     .seg button{height:24px;border:0;border-radius:4px;background:none;color:var(--muted);font-size:12px}
     .seg button:hover{color:var(--text)}
     .seg button.on{background:#3a3634;color:#fff}
+    .bar-seg{grid-auto-columns:auto}
+    .bar-seg button{padding:0 9px;height:26px}
     input[type=range]{width:100%;accent-color:var(--accent-2);height:18px}
     .check{display:flex;align-items:center;gap:8px;color:var(--text);cursor:pointer}
     .check input{accent-color:var(--accent-2);width:14px;height:14px}
@@ -242,6 +244,8 @@
         <select class="cam-select" id="camSelect" title="Lihat dari kamera training"><option value="">Kamera training</option></select>
         <button class="tool" id="camNext" title="Kamera training berikutnya (])"><svg class="icon"><use href="#i-next"/></svg></button>
         <span class="tsep"></span>
+        <div class="seg mesh-mode bar-seg" id="meshModeBar" title="Tampilan mesh (seperti viewport shading Blender)"><button data-v="wire" title="Wireframe (1)">Wire</button><button data-v="solid" class="on" title="Solid (2)">Solid</button><button data-v="material" title="Material Preview (3)">Material</button></div>
+        <span class="tsep"></span>
         <button class="tool" id="toolShot" title="Simpan screenshot PNG (P)"><svg class="icon"><use href="#i-shot"/></svg></button>
         <button class="tool" id="toolFull" title="Layar penuh"><svg class="icon"><use href="#i-full"/></svg></button>
       </div>
@@ -272,7 +276,7 @@
         <div class="section">
           <h3><span class="sw" style="background:var(--mesh)"></span>Mesh</h3>
           <div class="field"><span>Mode render</span>
-            <div class="seg" id="meshMode"><button data-v="color" class="on">Warna</button><button data-v="shaded">Shaded</button><button data-v="wire">Wire</button><button data-v="normal">Normal</button></div>
+            <div class="seg mesh-mode" id="meshMode"><button data-v="wire">Wireframe</button><button data-v="solid" class="on">Solid</button><button data-v="material">Material</button></div>
           </div>
           <label class="check"><input type="checkbox" id="doubleSide" checked>Tampilkan dua sisi</label>
           <label class="check"><input type="checkbox" id="wireOverlay">Garis wireframe di atas</label>
@@ -320,7 +324,7 @@
       <tr><td><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> · <kbd>Q</kbd><kbd>E</kbd></td><td>Bergerak · turun/naik (tahan <kbd>Shift</kbd> = cepat)</td></tr>
       <tr><td><kbd>F</kbd> / <kbd>R</kbd></td><td>Fokus ke objek / tampilan awal</td></tr>
       <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Kamera training sebelumnya / berikutnya</td></tr>
-      <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>Mode mesh: warna, shaded, wire, normal</td></tr>
+      <tr><td><kbd>1</kbd>–<kbd>3</kbd></td><td>Tampilan mesh: wireframe, solid, material preview</td></tr>
       <tr><td><kbd>C</kbd> · <kbd>P</kbd></td><td>Mode bandingkan · screenshot</td></tr>
     </table>
     <p class="note">Mode bandingkan memuat aset ke dua panel (A dan B) dengan kamera yang sama, misalnya Gaussian 3DGS di A dan mesh SuGaR di B.</p>

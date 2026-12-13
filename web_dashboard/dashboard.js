@@ -494,6 +494,11 @@ async function refreshStatus(feedback) {
   } catch (error) { console.error(error); }
 }
 
+function has3dResult(info) {
+  return Boolean(info['3dgs_7k'] || info['3dgs_30k'] || info.sugar_mesh || info.sugar_obj
+    || Object.values(info.external_methods || {}).some(method => method.trained));
+}
+
 function chip(done, yes = 'Selesai', no = 'Menunggu') {
   return `<span class="chip ${done ? 'chip-done' : 'chip-pending'}">${done ? yes : no}</span>`;
 }
@@ -547,6 +552,7 @@ function renderGrid(data) {
         <details class="dataset-path"><summary>Lihat folder input &amp; output</summary><code>${esc(info.input_path)}</code><code>${esc(info.output_path)}</code><code>${esc(`datasets/${cls}/${mdl}/ground_truth/lidar.ply`)}</code></details>
         <div class="step-buttons">
           <button class="btn btn-primary btn-sm btn-full" onclick="openQueueDialog(${target})">Antrekan model ini</button>
+          <a class="btn btn-ghost btn-sm btn-full" href="/viewer?class=${encodeURIComponent(cls)}&amp;model=${encodeURIComponent(mdl)}" target="_blank" rel="noopener" title="${has3dResult(info) ? 'Buka Gaussian dan mesh di viewer 3D' : 'Belum ada hasil di server ini; file .ply/.obj dari komputer Anda tetap bisa dibuka'}">Lihat 3D</a>
         </div><div class="preview-box" id="preview-box-${cls}-${mdl}"></div></div>`;
     }
     const number = String(Object.keys(data).indexOf(cls) + 1).padStart(2, '0');

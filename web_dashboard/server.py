@@ -7,7 +7,8 @@ import mimetypes
 import subprocess
 import sys
 from datetime import datetime
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from email.utils import formatdate, parsedate_to_datetime
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, unquote, parse_qs
 
@@ -25,6 +26,7 @@ from pipeline_tools.object_region import read_region, save_region, object_argume
 from pipeline_tools.object_mesh import object_status
 from pipeline_tools.external_methods import METHODS as EXTERNAL_METHODS, trained, visual_metrics, output_base
 from web_dashboard.metrics_export import build_excel
+from web_dashboard.viewer_assets import viewer_assets, viewer_scenes
 from web_dashboard.geometry_status import stored_geometry_results, geometry_status
 from pipeline_tools.scaffold_settings import scaffold_settings, scaffold_arguments
 from pipeline_tools.run_settings import (resolution_settings, colmap_settings, colmap_arguments,
@@ -526,7 +528,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path = unquote(urlparse(self.path).path)
         try:
             if not self.authenticated():
-                if path in ("/", "/index.html"):
+                if path in ("/", "/index.html", "/viewer", "/viewer.html"):
+                    # Login form in place: after login the page reloads where the user wanted to go.
                     self.send_file(self.root / "web_dashboard/login.html", "text/html; charset=utf-8")
                 else:
                     self.send_json({'error': 'Login diperlukan.'}, 401)
@@ -534,6 +537,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_file(self.root / "web_dashboard/index.html", "text/html; charset=utf-8")
             elif path == "/dashboard.js":
                 self.send_file(self.root / "web_dashboard/dashboard.js", "text/javascript; charset=utf-8")
+            elif path in ("/viewer", "/viewer.html"):
+                self.send_file(self.root / "web_dashboard/viewer.html", "text/html; charset=utf-8")
+            elif path == "/viewer.js":
+                self.send_file(self.root / "web_dashboard/viewer.js", "text/javascript; charset=utf-8")
+            elif path.startswith("/vendor/"):
+                vendor = (self.root / "web_dashboard/vendor").resolve()
+                file = (vendor / path[len("/vendor/"):]).resolve()
+                if vendor not in file.parents:
+                    self.send_error(403)
+                else:
+                    # Windows may map .js to text/plain, which browsers refuse for ES modules.
+                    self.send_file(file, "text/javascript; charset=utf-8" if file.suffix == ".js" else None)
+            elif path == "/api/viewer/scenes":
+                self.send_json(viewer_scenes(self.root))
+            elif path.startswith("/api/viewer/assets/"):
+                parts = path.strip("/").split("/")
+                if len(parts) != 5:
+                    raise ValueError("Format aset viewer tidak valid.")
+                self.send_json(viewer_assets(parts[3], parts[4], self.root))
             elif path == "/api/catalog":
                 self.send_json({"classes": CATALOG, "total_models": len(scene_pairs())})
             elif path == "/api/status":
@@ -701,9 +723,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not path.is_file():
             self.send_error(404)
             return
+        stat = path.stat()
+        modified = formatdate(int(stat.st_mtime), usegmt=True)
+        # no-cache still lets the browser revalidate, so a large splat/mesh is not resent unchanged.
+        if not download and self.not_modified(stat.st_mtime):
+            self.send_response(304)
+            self.send_header("Last-Modified", modified)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
         self.send_response(200)
         self.send_header("Content-Type", mime or mimetypes.guess_type(str(path))[0] or "application/octet-stream")
-        self.send_header("Content-Length", str(path.stat().st_size))
+        self.send_header("Content-Length", str(stat.st_size))
+        self.send_header("Last-Modified", modified)
         self.send_header("Cache-Control", "no-cache")
         if download:
             self.send_header("Content-Disposition", 'attachment; filename="summary_comparison.csv"')
@@ -714,6 +746,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not chunk:
                     break
                 self.wfile.write(chunk)
+
+    def not_modified(self, mtime):
+        since = self.headers.get("If-Modified-Since")
+        try:
+            return bool(since) and int(mtime) <= parsedate_to_datetime(since).timestamp()
+        except (TypeError, ValueError, OverflowError):
+            return False
 
     def send_json(self, data, status=200, headers=None):
         payload = json.dumps(data).encode("utf-8")
@@ -738,7 +777,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
 def run_server(port=8080, host="127.0.0.1"):
     with gpu_lock("dashboard", wait=False):
         initialize_workspace()
-        httpd = HTTPServer((host, port), DashboardHandler)
+        # Threads: a large splat/mesh download must not stall the dashboard for other users.
+        httpd = ThreadingHTTPServer((host, port), DashboardHandler)
+        httpd.daemon_threads = True
         queue = JobQueue(PROJECT_ROOT, build_command)
         httpd.job_queue = queue
         httpd.auth = Auth()

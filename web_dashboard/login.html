@@ -36,7 +36,7 @@
       try {
         const response = await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({username: get('username').value.trim(), password: get('password').value})});
-        if (response.ok) { location.replace('/'); return; }
+        if (response.ok) { location.replace(location.pathname.startsWith('/viewer') ? location.pathname + location.search : '/'); return; }  // stay on the viewer when logging in from it
         get('error').textContent = (await response.json()).error;
       } catch (_) { get('error').textContent = 'Server tidak dapat dihubungi.'; }
       get('submit').disabled = false;

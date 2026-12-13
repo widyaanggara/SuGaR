@@ -131,6 +131,18 @@ class ViewerRouteTests(unittest.TestCase):
         status, _, body = self.call('/vendor/three/three.module.js', **{'If-Modified-Since': headers['Last-Modified']})
         self.assertEqual((status, body), (304, b''))
 
+    def test_page_after_login_is_not_the_cached_login_form(self):
+        # "/" is login.html before login and index.html after: it must never answer 304.
+        self.server.auth = Mock(valid=Mock(return_value=False))
+        _, headers, page = self.call('/')
+        self.assertIn(b'id="password"', page)
+        self.assertNotIn('Last-Modified', headers)
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        self.server.auth = None
+        status, _, page = self.call('/', **{'If-Modified-Since': 'Fri, 01 Jan 2100 00:00:00 GMT'})
+        self.assertEqual(status, 200)
+        self.assertNotIn(b'id="password"', page)
+
     def test_viewer_requires_login(self):
         self.server.auth = Mock(valid=Mock(return_value=False))
         status, _, page = self.call('/viewer')

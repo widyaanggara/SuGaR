@@ -725,8 +725,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         stat = path.stat()
         modified = formatdate(int(stat.st_mtime), usegmt=True)
+        # HTML is never revalidated: "/" serves login.html or index.html depending on the session,
+        # so a 304 after logging in would make the browser show the cached login page again.
+        page = (mime or "").startswith("text/html")
         # no-cache still lets the browser revalidate, so a large splat/mesh is not resent unchanged.
-        if not download and self.not_modified(stat.st_mtime):
+        if not download and not page and self.not_modified(stat.st_mtime):
             self.send_response(304)
             self.send_header("Last-Modified", modified)
             self.send_header("Cache-Control", "no-cache")
@@ -735,8 +738,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", mime or mimetypes.guess_type(str(path))[0] or "application/octet-stream")
         self.send_header("Content-Length", str(stat.st_size))
-        self.send_header("Last-Modified", modified)
-        self.send_header("Cache-Control", "no-cache")
+        if page:
+            self.send_header("Cache-Control", "no-store")
+        else:
+            self.send_header("Last-Modified", modified)
+            self.send_header("Cache-Control", "no-cache")
         if download:
             self.send_header("Content-Disposition", 'attachment; filename="summary_comparison.csv"')
         self.end_headers()

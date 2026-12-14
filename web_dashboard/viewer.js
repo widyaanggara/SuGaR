@@ -1368,7 +1368,10 @@ async function readPlyHeader(file) {
   }
   const vertex = elements.vertex || {count: 0, props: []};
   const props = new Set(vertex.props);
-  if (elements.chunk || (props.has('opacity') && (props.has('scale_0') || props.has('f_dc_0')))) {
+  // Scaffold-GS anchors carry opacity/scale but no SH colour (f_dc_*): they only become splats through
+  // its MLPs, so they are shown as points rather than handed to the splat renderer.
+  const anchor = props.has('f_anchor_feat_0') && !props.has('f_dc_0');
+  if (elements.chunk || (!anchor && props.has('opacity') && (props.has('scale_0') || props.has('f_dc_0')))) {
     return {kind: 'gaussian', count: vertex.count, faces: null,
       surfel: props.has('scale_0') && props.has('scale_1') && !props.has('scale_2')};
   }

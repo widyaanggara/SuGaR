@@ -46,7 +46,9 @@ def ply_header(path):
 def classify_ply(elements):
     vertex = elements.get('vertex', {'count': 0, 'props': []})
     props = set(vertex['props'])
-    if 'chunk' in elements or ('opacity' in props and props & {'scale_0', 'f_dc_0'}):
+    # Scaffold-GS anchors have opacity/scale but no SH colour: show them as points, not splats.
+    anchor = 'f_anchor_feat_0' in props and 'f_dc_0' not in props
+    if 'chunk' in elements or (not anchor and 'opacity' in props and props & {'scale_0', 'f_dc_0'}):
         return 'gaussian', vertex['count'], 0
     faces = elements.get('face', {}).get('count', 0)
     return ('mesh' if faces else 'points'), vertex['count'], faces
